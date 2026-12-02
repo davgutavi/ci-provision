@@ -451,9 +451,9 @@ virt-viewer --connect qemu+ssh://usuario@soserver.lsi.us.es/system usuario-serve
 > es que esa IP la tuvo antes otra máquina tuya. El script te avisa al terminar y
 > te da el comando `ssh-keygen -R` para resolverlo.
 
-> 💡 De `virsh console` se sale con `Ctrl+]`. En un teclado de Mac esa tecla es
-> `⌥ Option + Shift + 9`, lo que resulta incómodo; puedes cambiar el carácter de
-> escape al entrar, y salir entonces con `Ctrl+G`:
+> 💡 De `virsh console` se sale con `Ctrl+]`. En los teclados españoles de Mac, `]`
+> se obtiene con `⌥ Option + Shift + 9` y la combinación no funciona; cambia el
+> carácter de escape al entrar, y sal entonces con `Ctrl+G`:
 > ```bash
 > virsh -e '^G' console usuario-server1
 > ```
