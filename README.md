@@ -453,10 +453,12 @@ virt-viewer --connect qemu+ssh://usuario@soserver.lsi.us.es/system usuario-serve
 
 > 💡 De `virsh console` se sale con `Ctrl+]`. En un teclado de Mac esa tecla es
 > `⌥ Option + Shift + 9`, lo que resulta incómodo; puedes cambiar el carácter de
-> escape al entrar, y salir entonces con `Ctrl+X`:
+> escape al entrar, y salir entonces con `Ctrl+G`:
 > ```bash
-> virsh -e '^X' console usuario-server1
+> virsh -e '^G' console usuario-server1
 > ```
+> No uses `Ctrl+X`: es la que cierra `nano` y, dentro de la consola, cerraría la
+> consola en lugar del editor.
 
 ---
 
