@@ -709,7 +709,9 @@ fase_d() {
             en_vm_es "$ip" "$h ($1): /gluster1 vacío"             "0"        "ls -A /gluster1 | wc -l"
             en_vm_es "$ip" "$h ($1): vde..vdh sin formatear"      ""         "lsblk -no FSTYPE /dev/vde /dev/vdf /dev/vdg /dev/vdh | tr -d '\n '"
             en_vm_es "$ip" "$h ($1): glusterd habilitado"         "enabled"  systemctl is-enabled glusterd
-            en_vm_es "$ip" "$h ($1): glusterd en ejecución"       "active"   systemctl is-active glusterd
+            # Recién arrancado el nodo, glusterd puede estar aún arrancando
+            # ("activating"): se le da hasta un minuto
+            en_vm_es "$ip" "$h ($1): glusterd en ejecución"       "active"   "for i in \$(seq 1 30); do [ \"\$(systemctl is-active glusterd)\" = activating ] || break; sleep 2; done; systemctl is-active glusterd"
             en_vm_es "$ip" "$h ($1): sin TSP (ningún par)"        "Number of Peers: 0" "sudo gluster peer status"
             en_vm_es "$ip" "$h ($1): /etc/hosts con los 4 nodos"  "4"        "grep -cE '^${GW%.*}\.[0-9]+ server[1-4]\$' /etc/hosts"
             en_vm_es "$ip" "$h ($1): zona horaria"                "Europe/Madrid" "timedatectl show -p Timezone --value"
