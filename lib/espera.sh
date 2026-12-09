@@ -23,6 +23,10 @@ declare -A IP_ESPERADA=()      # dominio → IP fija que debe tener (si la hay)
 declare -A FALLOS_CONSULTA=()  # dominio → veces seguidas sin poder consultar cloud-init
 declare -A ASUMIDO_DESDE=()    # dominio → instante en que se empezó a asumir que está lista
 EXIGIR_ESTADO_CI=false         # true: no vale asumir; hace falta leer el estado de cloud-init (la base GlusterFS)
+EXIGIR_ESTADO_CI_DE=()         # dominios a los que tampoco (el nodo que instala Podman con --examen-glusterfs)
+REINICIADAS=()                 # las que reiniciar_en_frio ha dejado en marcha, con su definición definitiva y respondiendo
+CON_INSTANTANEA=()             # --examen-glusterfs: las apagadas con la instantánea de recién creadas
+declare -A NOTA_ENTREGA=()     # --examen-glusterfs: dominio → cómo ha quedado, si no tiene la instantánea
 declare -A IP_VISTA=()         # dominio → última IP que ha reportado el agente, esté lista o no
 
 limpiar_linea() {
@@ -122,7 +126,7 @@ maquina_lista() {
     n=$(( ${FALLOS_CONSULTA[$vm]:-0} + 1 ))
     FALLOS_CONSULTA[$vm]=$n
 
-    if (( n >= 3 )) && ! $EXIGIR_ESTADO_CI; then
+    if (( n >= 3 )) && ! $EXIGIR_ESTADO_CI && ! en_lista "$vm" ${EXIGIR_ESTADO_CI_DE[@]+"${EXIGIR_ESTADO_CI_DE[@]}"}; then
         if [[ -z "${ASUMIDO_DESDE[$vm]:-}" ]]; then
             ASUMIDO_DESDE[$vm]=$SECONDS
         elif (( SECONDS - ASUMIDO_DESDE[$vm] >= GRACE_SECS )); then
@@ -255,6 +259,7 @@ aviso_on_reboot() {   # DOMINIO...
 reiniciar_en_frio() {   # DOMINIO...
     local vm ip inicio
     local -a arrancadas=() fallidas=() pendientes restantes
+    REINICIADAS=()
 
     echo "→ Apagando y volviendo a arrancar ${#@} máquina(s), para que usen su configuración definitiva…"
     for vm in "$@"; do
@@ -293,7 +298,15 @@ reiniciar_en_frio() {   # DOMINIO...
 
     for vm in ${arrancadas[@]+"${arrancadas[@]}"}; do
         if [[ "$(on_reboot_vivo "$vm")" == "restart" ]]; then
-            echo "✔ $vm reiniciada: ya puedes reiniciarla desde dentro y tomar instantáneas."
+            if $EXAMEN; then
+                echo "✔ $vm reiniciada con su configuración definitiva."
+            else
+                echo "✔ $vm reiniciada: ya puedes reiniciarla desde dentro y tomar instantáneas."
+            fi
+            # Las que no han vuelto a responder no cuentan como reiniciadas
+            if ! en_lista "$vm" ${pendientes[@]+"${pendientes[@]}"}; then
+                REINICIADAS+=( "$vm" )
+            fi
         else
             fallidas+=( "$vm" )
         fi
@@ -301,4 +314,66 @@ reiniciar_en_frio() {   # DOMINIO...
     if (( ${#fallidas[@]} > 0 )); then
         aviso_on_reboot "${fallidas[@]}"
     fi
+}
+
+########################################
+# Entrega de --examen-glusterfs: apagadas y con una instantánea
+#
+# Tras el reinicio en frío (ya con la definición persistente y respondiendo),
+# se apagan y se toma de cada una la instantánea estado_inicial. Apagada, la
+# instantánea es interna a sus discos qcow2 y guarda la definición persistente
+# (on_reboot=restart): al revertirla, la máquina queda como recién creada y
+# apagada. Se dejan apagadas. Si la definición persistente aún tiene la ISO de
+# cloud-init, no se toma: al revertirla fallaría (apartado B.6 del manual).
+#
+# Deja en CON_INSTANTANEA las que la tienen y, en NOTA_ENTREGA, cómo ha
+# quedado cada una de las demás. Un fallo en una no detiene a las otras.
+########################################
+apagar_con_instantanea() {   # DOMINIO...
+    local vm unidad errores linea
+    if (( $# == 0 )); then
+        return 0
+    fi
+
+    echo "→ Apagando $# máquina(s) y tomando de cada una la instantánea ${INSTANTANEA_INICIAL}…"
+    for vm in "$@"; do
+        virsh shutdown "$vm" >/dev/null 2>&1 || true
+    done
+    for vm in "$@"; do
+        if ! esperar_apagada "$vm"; then
+            NOTA_ENTREGA[$vm]="encendida y sin la instantánea ${INSTANTANEA_INICIAL}"
+            echo "AVISO: $vm no se ha apagado en ${SHUTDOWN_TIMEOUT}s: sigue encendida y sin la instantánea." >&2
+            echo "       Apágala (virsh shutdown $vm) y, ya apagada, tómala tú:" >&2
+            echo "         virsh snapshot-create-as $vm ${INSTANTANEA_INICIAL} --atomic" >&2
+            continue
+        fi
+
+        unidad="$(cloudinit_unidad "$vm")"
+        if [[ -n "$unidad" ]]; then
+            virsh change-media "$vm" "$unidad" --eject --config >/dev/null 2>&1 || true
+            if [[ -n "$(cloudinit_unidad "$vm")" ]]; then
+                NOTA_ENTREGA[$vm]="apagada, pero sin la instantánea ${INSTANTANEA_INICIAL}"
+                echo "AVISO: $vm está apagada, pero no se toma su instantánea: sigue enganchada la" >&2
+                echo "       ISO de cloud-init (unidad ${unidad}), y al revertirla fallaría. Quítala y" >&2
+                echo "       tómala tú:" >&2
+                echo "         virsh change-media $vm $unidad --eject --config" >&2
+                echo "         virsh snapshot-create-as $vm ${INSTANTANEA_INICIAL} --atomic" >&2
+                continue
+            fi
+        fi
+
+        if errores="$(virsh snapshot-create-as "$vm" "$INSTANTANEA_INICIAL" \
+                          --description "Recién creada por ci-provision.sh ${OPCION_EXAMEN}" --atomic 2>&1 >/dev/null)"; then
+            CON_INSTANTANEA+=( "$vm" )
+            echo "✔ $vm apagada, con la instantánea ${INSTANTANEA_INICIAL}."
+        else
+            NOTA_ENTREGA[$vm]="apagada, pero sin la instantánea ${INSTANTANEA_INICIAL}"
+            echo "AVISO: $vm está apagada, pero no se ha podido tomar su instantánea:" >&2
+            while IFS= read -r linea; do
+                if [[ -n "$linea" ]]; then echo "       $linea" >&2; fi
+            done <<< "$errores"
+            echo "       La máquina está bien. Si quieres la instantánea, tómala tú:" >&2
+            echo "         virsh snapshot-create-as $vm ${INSTANTANEA_INICIAL} --atomic" >&2
+        fi
+    done
 }

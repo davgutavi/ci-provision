@@ -195,8 +195,17 @@ yaml_paquetes_y_ficheros() {   # MODO HOSTNAME
             fi
             ;;
         nodo)
-            # La base ya tiene todo instalado: no hace falta tocar apt
-            echo "package_update: false"
+            if $EXAMEN && [[ "$host" == "$NODO_PODMAN" ]]; then
+                # --examen-glusterfs: este nodo lleva además Podman. Se instala
+                # al crearlo (no en la base), para que los demás nodos sigan
+                # como los del boletín
+                echo "package_update: true"
+                echo "packages:"
+                echo "  - ${PAQUETE_PODMAN}"
+            else
+                # La base ya tiene todo instalado: no hace falta tocar apt
+                echo "package_update: false"
+            fi
 
             # Resolución por nombre entre los nodos (epígrafe 2.4 c).
             # Se fija manage_etc_hosts a false para que cloud-init no

@@ -19,6 +19,18 @@
 #   MOCK_UNDEFINE_FALLA=1    'virsh undefine' falla (p.ej. instantáneas sin --snapshots-metadata)
 #   MOCK_EJECT_NUNCA=1       'change-media --eject' nunca consigue expulsar la ISO
 #   MOCK_VARIAS_IFACES=1     domifaddr muestra además una interfaz secundaria sin IPv4
+#   MOCK_SHUTDOWN_NUNCA_DESDE="DOMINIO:N"  desde su N-ésimo 'virsh shutdown', ese
+#                            dominio ya no se apaga
+#   MOCK_CI_RESULT_DE="DOMINIO:ESTADO"  como MOCK_CI_RESULT, solo para ese dominio
+#   MOCK_EXEC_UNSUPPORTED_DE=DOMINIO    como MOCK_EXEC_UNSUPPORTED, solo para ese dominio
+#   MOCK_EJECT_CONFIG_FALLA_PRIMERA=1   el primer 'change-media --eject --config' de
+#                            cada dominio falla sin expulsar; los siguientes, normal
+#   MOCK_SNAPSHOT_FALLA=1    'virsh snapshot-create-as' falla
+#   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
+#
+# Instantáneas (snapshot-create-as): dominios/NOMBRE/instantanea-INST guarda el
+# estado del dominio al tomarla. Como libvirt, undefine falla si el dominio
+# tiene instantáneas y no se le pasa --snapshots-metadata.
 #
 # Si existe dominios/NOMBRE/iso_persistente, la ISO de cloud-init sigue también
 # en la definición persistente (lo crea virt-install con MOCK_ISO_PERSISTENTE=1),
@@ -96,7 +108,12 @@ case "$cmd" in
 
     shutdown)
         existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
-        if [[ -z "${MOCK_SHUTDOWN_NUNCA:-}" ]]; then
+        nunca="${MOCK_SHUTDOWN_NUNCA:-}"
+        if [[ -n "${MOCK_SHUTDOWN_NUNCA_DESDE:-}" && "$1" == "${MOCK_SHUTDOWN_NUNCA_DESDE%%:*}" ]]; then
+            n="$(contador "$1" llamadas_shutdown)"
+            if (( n >= ${MOCK_SHUTDOWN_NUNCA_DESDE##*:} )); then nunca=1; fi
+        fi
+        if [[ -z "$nunca" ]]; then
             echo "shut off" > "$(dom_dir "$1")/estado"
             # Al pararse, la definición en ejecución desaparece
             rm -f "$(dom_dir "$1")/on_reboot_vivo" "$(dom_dir "$1")/iso"
@@ -112,6 +129,9 @@ case "$cmd" in
         fi
         # Arranca con la definición persistente (on_reboot=restart)
         echo "running" > "$(dom_dir "$1")/estado"
+        if [[ -n "${MOCK_SE_APAGA_AL_ARRANCAR:-}" ]]; then
+            echo "shut off" > "$(dom_dir "$1")/estado"
+        fi
         echo "Domain '$1' started"
         exit 0 ;;
 
@@ -140,8 +160,23 @@ case "$cmd" in
             echo "error: Requested operation is not valid: cannot delete inactive domain with $1 snapshots" >&2
             exit 1
         fi
+        if [[ " $* " != *" --snapshots-metadata "* ]] && compgen -G "$(dom_dir "$1")/instantanea-*" >/dev/null; then
+            echo "error: Requested operation is not valid: cannot delete inactive domain with snapshots" >&2
+            exit 1
+        fi
         rm -rf "$(dom_dir "$1")"
         echo "Domain '$1' has been undefined"
+        exit 0 ;;
+
+    snapshot-create-as)
+        # snapshot-create-as DOMINIO NOMBRE [--description TEXTO] [--atomic]
+        existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+        if [[ -n "${MOCK_SNAPSHOT_FALLA:-}" ]]; then
+            echo "error: snapshot-create-as ha fallado (simulado)" >&2
+            exit 1
+        fi
+        cp "$(dom_dir "$1")/estado" "$(dom_dir "$1")/instantanea-$2"
+        echo "Domain snapshot $2 created"
         exit 0 ;;
 
     domifaddr)
@@ -200,6 +235,11 @@ case "$cmd" in
         vm="$1"
         existe_dominio "$vm" || { echo "error: failed to get domain '$vm'" >&2; exit 1; }
         if [[ "$*" == *--config* ]]; then
+            if [[ -n "${MOCK_EJECT_CONFIG_FALLA_PRIMERA:-}" && ! -e "$(dom_dir "$vm")/eject-config-fallado" ]]; then
+                touch "$(dom_dir "$vm")/eject-config-fallado"
+                echo "error: fallo puntual al expulsar (simulado)" >&2
+                exit 1
+            fi
             if [[ -f "$(dom_dir "$vm")/iso_persistente" && -z "${MOCK_EJECT_NUNCA:-}" ]]; then
                 rm -f "$(dom_dir "$vm")/iso_persistente"
                 echo "Successfully ejected media."
@@ -221,7 +261,10 @@ case "$cmd" in
     qemu-agent-command)
         vm="$1"
         existe_dominio "$vm" || { echo "error: failed to get domain '$vm'" >&2; exit 1; }
-        if [[ -n "${MOCK_EXEC_UNSUPPORTED:-}" ]]; then
+        if [[ -n "${MOCK_CI_RESULT_DE:-}" && "$vm" == "${MOCK_CI_RESULT_DE%%:*}" ]]; then
+            MOCK_CI_RESULT="${MOCK_CI_RESULT_DE#*:}"
+        fi
+        if [[ -n "${MOCK_EXEC_UNSUPPORTED:-}" || "$vm" == "${MOCK_EXEC_UNSUPPORTED_DE:-}" ]]; then
             echo "error: internal error: unable to execute QEMU agent command 'guest-exec': The command has been disabled for this instance" >&2
             exit 1
         fi

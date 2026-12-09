@@ -127,6 +127,20 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   una cadena de cualquier longitud) una copia que se conserva, ni una imagen
   cloud. El mapa de respaldos se lee una vez (`cargar_respaldos`); cargarlo
   dentro de `$(...)` no sirve, porque se pierde al salir de la subshell.
+- `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
+  convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
+  se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de
+  `server4` (cloudinit.sh), exigir a ese nodo el estado de cloud-init
+  (`EXIGIR_ESTADO_CI_DE`), `apagar_con_instantanea` tras el reinicio en frío
+  (espera.sh) y las líneas de más del resumen (cluster.sh). No borra por otro
+  camino: pasa por `comprobar_conflictos`. Un nodo que no pasa el reinicio en
+  frío, que no se apaga o cuya instantánea falla no detiene a los demás: se
+  anota en `NOTA_ENTREGA`, sale en el resumen y queda fuera de la orden de
+  revertir. Con `$EXAMEN` en falso, la salida y lo creado no cambian, y un test
+  lo comprueba comparando con la orden larga.
+- La instantánea de `--examen-glusterfs` se toma con la máquina apagada y sin
+  la ISO de cloud-init en la definición persistente: en caliente guardaría
+  `on_reboot=destroy`, y con la ISO fallaría al revertirla.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
 - Con `--cloud-init`, virt-install arranca la máquina con una definición "de

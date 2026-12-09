@@ -100,6 +100,10 @@ Sin esa confirmación no puede servir de base. Comprueba la carga del servidor y
     if [[ "${ESTADO_CI[$vm]}" != "done" ]]; then
         # Se conserva la máquina para poder examinarla
         CREACION_COMPLETA=true
+        local repetir="repite el comando añadiendo --limpiar"
+        if $EXAMEN; then
+            repetir="repite el comando"
+        fi
         if $NO_ROOT; then
             acceso="ssh administrador@${IPS_DETECTADAS[$vm]:-IP}    (con tu clave)"
         else
@@ -110,7 +114,7 @@ glusterfs-server). Las copias heredarían el problema, así que se detiene aquí
 La máquina se conserva para que puedas examinarla:
   $acceso
   y dentro: cloud-init status --long
-Cuando termines, repite el comando añadiendo --limpiar, o elimínala tú:
+Cuando termines, ${repetir}, o elimínala tú:
   virsh destroy $vm; virsh undefine $vm --snapshots-metadata; rm $disco"
     fi
 
@@ -170,6 +174,9 @@ mostrar_plan_cluster() {
 
     echo "Fase 2: ${#CLUSTER_NODOS[@]} nodos, cada uno con ${#UNIDADES_CLUSTER[@]} discos extra de ${TAM_DISCO_EXTRA}"
     echo "    $(texto_discos_montados)$(texto_discos_sin_formatear)."
+    if $EXAMEN; then
+        echo "    ${NODO_PODMAN}, además, instala Podman al crearse (apt install ${PAQUETE_PODMAN})."
+    fi
     for i in "${!CLUSTER_NODOS[@]}"; do
         host="${CLUSTER_NODOS[$i]}"
         vm="${PREFIJO_DOMINIO}-${host}"
@@ -188,15 +195,102 @@ mostrar_plan_cluster() {
     echo
     echo "Al terminar cloud-init en los nodos, se expulsaría su medio y se apagarían y se"
     echo "volverían a arrancar, para que se ejecuten con su configuración definitiva."
+    if $EXAMEN; then
+        echo "Después se apagarían y se tomaría de cada uno la instantánea ${INSTANTANEA_INICIAL}; se"
+        echo "quedarían apagados."
+    fi
     echo
     echo "No se ha creado ni modificado ninguna máquina, disco ni red."
+}
+
+########################################
+# --examen-glusterfs: lo que añade al resumen del clúster
+########################################
+
+# Por qué no tiene la instantánea cada nodo que no pasó por
+# apagar_con_instantanea (espera agotada, no volvió a responder, no se pudo
+# reiniciar...). Lo que importa es cómo ha quedado: encendido o apagado.
+anotar_sin_instantanea() {   # DOMINIO...
+    local vm estado
+    for vm in "$@"; do
+        if en_lista "$vm" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"} || [[ -n "${NOTA_ENTREGA[$vm]:-}" ]]; then
+            continue
+        fi
+        estado="$(virsh domstate "$vm" 2>/dev/null || true)"
+        if [[ "$estado" == "shut off" ]]; then
+            NOTA_ENTREGA[$vm]="apagada y sin la instantánea ${INSTANTANEA_INICIAL}"
+        else
+            NOTA_ENTREGA[$vm]="encendida y sin la instantánea ${INSTANTANEA_INICIAL}"
+        fi
+    done
+}
+
+# Lo que se dice de un nodo en el resumen: nada si todo ha ido bien
+nota_nodo() {   # DOMINIO
+    if ! $EXAMEN || en_lista "$1" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
+        return 0
+    fi
+    printf '  OJO: %s' "${NOTA_ENTREGA[$1]:-sin la instantánea ${INSTANTANEA_INICIAL}}"
+}
+
+# La línea del resumen sobre Podman. Solo se da por instalado si consta que
+# cloud-init terminó bien en ese nodo (si falla apt, informa de errores; si no
+# se pudo consultar o no terminó a tiempo, no consta).
+linea_podman() {
+    local vm="${PREFIJO_DOMINIO}-${NODO_PODMAN}"
+    if [[ "${ESTADO_CI[$vm]:-}" == "done" ]]; then
+        echo "Podman       : instalado en ${NODO_PODMAN}"
+    else
+        echo "Podman       : en ${NODO_PODMAN}, sin confirmar (no consta que cloud-init haya terminado"
+        echo "               bien en él); compruébalo dentro con: ${PAQUETE_PODMAN} --version"
+    fi
+}
+
+# Cómo quedan los nodos, cómo arrancarlos y cómo volver a dejarlos como recién
+# creados
+resumen_entrega_examen() {
+    local host
+    local -a con=()
+    for host in "${CLUSTER_NODOS[@]}"; do
+        if en_lista "${PREFIJO_DOMINIO}-${host}" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
+            con+=( "$host" )
+        fi
+    done
+    if (( ${#con[@]} == ${#CLUSTER_NODOS[@]} )); then
+        echo "Estado       : apagados, cada uno con la instantánea ${INSTANTANEA_INICIAL} (recién creado)"
+    elif (( ${#con[@]} > 0 )); then
+        echo "Estado       : ${#con[@]} de los ${#CLUSTER_NODOS[@]} nodos, apagados y con la instantánea ${INSTANTANEA_INICIAL}; los"
+        echo "               demás, sin ella (mira su nota)"
+    else
+        echo "Estado       : ningún nodo tiene la instantánea ${INSTANTANEA_INICIAL} (mira la nota de cada uno)"
+    fi
+    echo
+    echo "Para arrancarlos:"
+    echo "  for n in ${CLUSTER_NODOS[*]}; do virsh start ${PREFIJO_DOMINIO}-\$n; done"
+    if (( ${#con[@]} > 0 )); then
+        echo
+        echo "Para volver a dejarlos como recién creados, sin construirlos de nuevo (se pierde"
+        echo "lo que hayas hecho en ellos; si están encendidos, se apagan), y después"
+        echo "arrancarlos como arriba:"
+        echo "  for n in ${con[*]}; do virsh snapshot-revert ${PREFIJO_DOMINIO}-\$n ${INSTANTANEA_INICIAL}; done"
+    fi
+    if (( ${#con[@]} < ${#CLUSTER_NODOS[@]} )); then
+        echo
+        echo "Para tenerla en todos, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
+        echo "y los vuelve a crear):"
+        echo "  $ORDEN_EJECUTADA"
+    fi
 }
 
 print_summary_cluster() {
     local i host vm ip base_disco
     base_disco="$(disco_base_cluster)"
     echo "-------------------------------------------"
-    echo "Infraestructura GlusterFS creada (boletín 2, epígrafe 2.4)"
+    if $EXAMEN; then
+        echo "Infraestructura GlusterFS creada (${OPCION_EXAMEN})"
+    else
+        echo "Infraestructura GlusterFS creada (boletín 2, epígrafe 2.4)"
+    fi
     echo
     echo "Red          : $NET_NAME"
     echo "Nodos        :"
@@ -204,7 +298,7 @@ print_summary_cluster() {
         host="${CLUSTER_NODOS[$i]}"
         vm="${PREFIJO_DOMINIO}-${host}"
         ip="${IPS_DETECTADAS[$vm]:-${CLUSTER_IPS[$i]}}"
-        printf '  %-28s %-16s hostname %s\n' "$vm" "$ip" "$host"
+        printf '  %-28s %-16s hostname %s%s\n' "$vm" "$ip" "$host" "$(nota_nodo "$vm")"
     done
     echo "RAM / vCPUs  : ${RAM_MB} MB / ${VCPUS} por nodo"
     echo "Sistema      : $(descripcion_imagen "$IMAGEN")"
@@ -212,6 +306,10 @@ print_summary_cluster() {
     echo "               $(texto_discos_montados)$(texto_discos_sin_formatear)"
     echo "GlusterFS    : glusterfs-server instalado y glusterd habilitado en todos"
     echo "/etc/hosts   : con los ${#CLUSTER_NODOS[@]} nombres, en todos"
+    if $EXAMEN; then
+        linea_podman
+        resumen_entrega_examen
+    fi
     echo
     echo "Acceso (igual en todos los nodos, con la IP de cada uno):"
     vm="${PREFIJO_DOMINIO}-${CLUSTER_NODOS[0]}"
@@ -283,6 +381,11 @@ ejecutar_cluster() {
         aviso_on_reboot "${nodos_vm[@]}"
     else
         local -a listos=() sin_terminar=()
+        if $EXAMEN; then
+            # El nodo de Podman lo instala con apt: darlo por terminado sin
+            # saberlo podría cortar la instalación con el reinicio en frío
+            EXIGIR_ESTADO_CI_DE+=( "${PREFIJO_DOMINIO}-${NODO_PODMAN}" )
+        fi
         esperar_maquinas "${nodos_vm[@]}" || true
         for vm in "${nodos_vm[@]}"; do
             if [[ -n "${ESTADO_CI[$vm]:-}" ]]; then
@@ -294,9 +397,15 @@ ejecutar_cluster() {
         done
         if (( ${#listos[@]} > 0 )); then
             reiniciar_en_frio "${listos[@]}"
+            if $EXAMEN; then
+                apagar_con_instantanea ${REINICIADAS[@]+"${REINICIADAS[@]}"}
+            fi
         fi
         if (( ${#sin_terminar[@]} > 0 )); then
             aviso_on_reboot "${sin_terminar[@]}"
+        fi
+        if $EXAMEN; then
+            anotar_sin_instantanea "${nodos_vm[@]}"
         fi
     fi
 

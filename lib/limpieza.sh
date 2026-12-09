@@ -189,6 +189,20 @@ filtrar_borrables() {   # FICHERO...
 ########################################
 # Conflictos con lo que el script va a crear
 ########################################
+
+# Con --examen-glusterfs los nombres son fijos. Suele pasar con los nodos del
+# boletín hechos a mano: si sus discos se llaman de otra forma, --limpiar no
+# los elimina y siguen dependiendo de la imagen base. --eliminar sí, porque
+# borra los discos conectados.
+remedio_examen() {
+    local orden="$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }"
+    printf '%s' "Mira qué máquinas tienes y elimina antes, con sus discos, las que usan esos ficheros o sus copias:
+  ${orden}--listar
+  ${orden}--eliminar MAQUINA [MAQUINA...]
+y después repite la orden. Si las creaste con otro --prefijo (o sin él), cámbialo en esas dos órdenes.
+Si no sabes de qué máquina es algún disco, no lo borres: avisa a tu profesor."
+}
+
 comprobar_conflictos() {   # [solo-detectar]
     local modo="${1:-}"
     local -a dominios=() ficheros=()
@@ -200,9 +214,14 @@ comprobar_conflictos() {   # [solo-detectar]
             # sus discos fuera del silo es de otra persona (o hecho a mano):
             # ni se elimina ni se aconseja eliminarlo
             if ! dominio_en_silo "$d"; then
+                local remedio="Elige otro nombre de máquina, u otro --prefijo."
+                if $EXAMEN; then
+                    remedio="Si la hiciste tú a mano y no la necesitas, elimínala tú (virsh destroy y virsh undefine) y repite
+la orden. Si no es tuya o no estás seguro, avisa a tu profesor."
+                fi
                 error 21 "Ya existe una máquina llamada '$d', pero sus discos no están en tu silo:
 no la ha creado este script para ti (puede ser de otro usuario del servidor), así que no se toca.
-Elige otro nombre de máquina, u otro --prefijo."
+$remedio"
             fi
             dominios+=( "$d" )
         fi
@@ -228,7 +247,11 @@ Elige otro nombre de máquina, u otro --prefijo."
         if (( ${#CONSERVADOS[@]} > 0 )); then
             msg="Algunos de los discos que este script tendría que crear ya existen y no se pueden eliminar:"
             for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
-            msg+=$'\n'"Elige otro nombre de máquina (o de disco, con --disco), u otro --prefijo."
+            if $EXAMEN; then
+                msg+=$'\n'"$(remedio_examen)"
+            else
+                msg+=$'\n'"Elige otro nombre de máquina (o de disco, con --disco), u otro --prefijo."
+            fi
             error 21 "$msg"
         fi
     fi
@@ -263,9 +286,16 @@ Elige otro nombre de máquina, u otro --prefijo."
         error 21 "$msg"
     fi
 
-    echo "--limpiar: se van a eliminar estos elementos (y solo estos):"
+    if $EXAMEN; then
+        echo "$OPCION_EXAMEN: se van a eliminar estos elementos (y solo estos):"
+    else
+        echo "--limpiar: se van a eliminar estos elementos (y solo estos):"
+    fi
     for d in ${dominios[@]+"${dominios[@]}"}; do echo "  dominio  $d"; done
     for f in ${ficheros[@]+"${ficheros[@]}"}; do echo "  disco    $f"; done
+    if $EXAMEN && (( ${#dominios[@]} > 0 )); then
+        echo "OJO: se pierde todo lo que hayas hecho en esas máquinas (p.ej., el boletín 2)."
+    fi
 
     if $DRY_RUN; then
         echo "  (--dry-run: no se elimina nada)"
@@ -275,10 +305,15 @@ Elige otro nombre de máquina, u otro --prefijo."
 
     if ! confirmar "¿Eliminar estos elementos?"; then
         echo "Cancelado: no se ha eliminado nada."
-        echo "No se ha creado nada. Usa otro nombre de máquina (o --prefijo) para no pisar lo que ya tienes."
+        if $EXAMEN; then
+            echo "No se ha creado nada: tus máquinas siguen como estaban."
+        else
+            echo "No se ha creado nada. Usa otro nombre de máquina (o --prefijo) para no pisar lo que ya tienes."
+        fi
         SALIDA_CONTROLADA=true
         exit 0
     fi
+    ELIMINADO_ANTES=true
 
     for d in ${dominios[@]+"${dominios[@]}"}; do
         virsh destroy "$d" >/dev/null 2>&1 || true
