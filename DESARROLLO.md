@@ -77,6 +77,7 @@ que se corrompe, etc.); están documentadas en la cabecera de cada mock.
 bash tools/pruebas-servidor.sh a       # validaciones: no crea nada
 bash tools/pruebas-servidor.sh b       # crea máquinas sueltas y las comprueba por SSH
 bash tools/pruebas-servidor.sh c       # crea el clúster GlusterFS y lo comprueba
+bash tools/pruebas-servidor.sh d       # crea la infraestructura de los controles y la comprueba
 bash tools/pruebas-servidor.sh todas
 ```
 
@@ -88,18 +89,26 @@ bash tools/pruebas-servidor.sh todas
 - **C**: el clúster por defecto, comprobado nodo a nodo; `gluster peer probe`;
   vDisperso montado en `server4` con MySQL en Podman encima (epígrafe 2.9), y
   los nodos rehechos con `--base gluster-base.qcow2 --discos-nodo 7`.
+- **D**: `--examen-glusterfs`. Los cuatro nodos quedan apagados, con la
+  instantánea `estado_inicial`, los siete discos y sin la ISO de cloud-init; se
+  arrancan y se comprueban por dentro (montajes, discos sin formatear,
+  `glusterd`, ningún par en el clúster y Podman solo en `server4`); se cambia
+  algo, se revierte la instantánea y se comprueba que vuelven al estado inicial.
 
-Para entrar en las máquinas, las fases B y C usan una **clave de usar y tirar**:
+Para entrar en las máquinas, las fases B, C y D usan una **clave de usar y tirar**:
 la batería la genera al empezar (en `~/.ci-provision-pruebas.XXXXXX`, sin frase
 de paso), se la da a las máquinas con `CI_PROVISION_PUBKEY` y la borra al
 terminar, pase lo que pase. No se usa ninguna clave tuya ni ningún agente SSH:
 si esa clave se filtrara, solo abriría las máquinas de prueba.
 
-Al terminar **no queda ninguna máquina en marcha**: B y C eliminan todo lo que
-crean. Variables:
+Al terminar **no queda ninguna máquina en marcha**: B, C y D eliminan todo lo que
+crean (la D, también si se interrumpe a medias). Variables:
 
 - `LIMPIAR=1`: en la fase C, pasa `--limpiar` al script si ya existen
-  `server1`..`4` o `gluster-base` (el script enumera qué borra).
+  `server1`..`4` o `gluster-base` (el script enumera qué borra). En la fase D,
+  sin ella la batería se detiene si `--examen-glusterfs` fuera a eliminar algo.
+- `PREFIJO=xxx`: en las fases C y D, crea los nodos como `xxx-server1`..`4`, para
+  no chocar con los que tengas con los nombres normales.
 - `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar. Como la
   clave de pruebas se borra, solo se podrá entrar en ellas por consola.
 - `SIN_MYSQL=1`: en la fase C, omite la prueba de MySQL (unos 3 minutos).
