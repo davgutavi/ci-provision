@@ -13,14 +13,14 @@
 # Variables opcionales:
 #   LIMPIAR=1        En la fase C, pasa --limpiar al script si ya existen
 #                    server1..4 o gluster-base (el propio script enumera qué borra).
+#                    En la fase D, deja que --examen-glusterfs elimine lo que ya
+#                    exista (sin ella, la batería se detiene antes de crear nada).
 #   CONSERVAR=1      No eliminar las máquinas de prueba ni el clúster al terminar
 #                    (como la clave de pruebas se borra, solo se podrá entrar en
 #                    ellas por consola). Sin ella, no queda nada en marcha.
 #   SIN_MYSQL=1      En la fase C, omitir la prueba de MySQL en Podman (unos 3 min).
 #   PREFIJO=xxx      En las fases C y D, crear el clúster como xxx-server1..4 (con
 #                    --prefijo), para no chocar con tus máquinas server1..4.
-#                    En la fase D, LIMPIAR=1 hace falta para que --examen-glusterfs
-#                    elimine lo que ya exista (sin ella, la batería se detiene).
 #
 # Para entrar en las máquinas de prueba la batería usa una clave de usar y
 # tirar: la genera al empezar (sin frase de paso, en un directorio propio de
@@ -64,8 +64,9 @@ comprueba() {
 }
 
 # Ejecuta el script sin teclado, para que ninguna orden pueda quedarse
-# esperando, y con --si: las confirmaciones de --limpiar y --eliminar las da la
-# batería (sin terminal y sin --si, el script se negaría con el error 23)
+# esperando, y con --si: las confirmaciones de --limpiar, --eliminar y
+# --examen-glusterfs las da la batería (sin terminal y sin --si, el script se
+# negaría con el error 23)
 ejecutar_script() {
     bash "$SCRIPT" --si "$@" </dev/null
 }
@@ -693,7 +694,7 @@ fase_d() {
             en_vm_es "$ip" "$h ($1): glusterd habilitado"         "enabled"  systemctl is-enabled glusterd
             en_vm_es "$ip" "$h ($1): glusterd en ejecución"       "active"   systemctl is-active glusterd
             en_vm_es "$ip" "$h ($1): sin TSP (ningún par)"        "Number of Peers: 0" "sudo gluster peer status"
-            en_vm_es "$ip" "$h ($1): /etc/hosts con los 4 nodos"  "4"        "grep -cE ' server[1-4]\$' /etc/hosts"
+            en_vm_es "$ip" "$h ($1): /etc/hosts con los 4 nodos"  "4"        "grep -cE '^${GW%.*}\.[0-9]+ server[1-4]\$' /etc/hosts"
             en_vm_es "$ip" "$h ($1): zona horaria"                "Europe/Madrid" "timedatectl show -p Timezone --value"
             if [[ "$h" == server4 ]]; then
                 en_vm_es "$ip" "$h ($1): Podman instalado"        "si"       "command -v podman >/dev/null && echo si || echo no"
@@ -723,7 +724,9 @@ fase_d() {
     orden="$(grep -E '^  for n in .*; do virsh snapshot-revert ' <<< "$salida" | head -1)"
     if [[ -n "$orden" ]]; then
         ok "el resumen da la orden de revertirlos"
-        bash -c "$orden" >>"$LOG" 2>&1 && ok "snapshot-revert de los cuatro, con los nodos encendidos" || ko "snapshot-revert ha fallado (mira el log)"
+        # Con -e, el bucle se detiene en el primer nodo que falle: sin él, solo
+        # contaría el resultado del último
+        bash -e -c "$orden" >>"$LOG" 2>&1 && ok "snapshot-revert de los cuatro, con los nodos encendidos" || ko "snapshot-revert ha fallado en algún nodo (mira el log)"
     else
         ko "el resumen no da la orden de revertirlos"
     fi
