@@ -21,6 +21,9 @@
 #   SIN_MYSQL=1      En la fase C, omitir la prueba de MySQL en Podman (unos 3 min).
 #   PREFIJO=xxx      En las fases C y D, crear el clúster como xxx-server1..4 (con
 #                    --prefijo), para no chocar con tus máquinas server1..4.
+#   IP_INICIAL=N     En la fase D (y en los dos --dry-run del clúster de la fase A),
+#                    pasa --ip-inicial N: los nodos usan de la .N a la .N+3. Hace
+#                    falta con PREFIJO si tus server1..4 ya tienen las .10 a .13.
 #
 # Para entrar en las máquinas de prueba la batería usa una clave de usar y
 # tirar: la genera al empezar (sin frase de paso, en un directorio propio de
@@ -246,9 +249,12 @@ fase_a() {
     grep -q -- '--os-variant ubuntu24.04' <<< "$salida" && grep -q "copia COW de $NOBLE" <<< "$salida" && ok "--dry-run: por defecto, Ubuntu 24.04 ($NOBLE)" || ko "la imagen por defecto no es Noble"
     salida="$(ejecutar_script --dry-run --prefijo demo --imagen debian12 pruebas1 2>&1)"
     grep -q -- '--os-variant debian12' <<< "$salida" && grep -q "copia COW de debian12.qcow2" <<< "$salida" && ok "--dry-run --imagen debian12: Debian 12" || ko "--imagen debian12 no cambia la imagen"
-    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster 2>&1)"
+    # Si las .10 a .13 ya las tienen otras máquinas del usuario, con IP_INICIAL
+    local -a io=()
+    if [[ -n "${IP_INICIAL:-}" ]]; then io=( --ip-inicial "$IP_INICIAL" ); fi
+    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster ${io[@]+"${io[@]}"} 2>&1)"
     grep -q "copia COW de $NOBLE, 40G" <<< "$salida" && ok "--dry-run --gluster-cluster: base COW de $NOBLE" || ko "la base del clúster no sale de la imagen de Ubuntu"
-    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster --imagen ubuntu-base 2>&1)"
+    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster --imagen ubuntu-base ${io[@]+"${io[@]}"} 2>&1)"
     grep -q "copia completa de /home/ssoo-shared/ubuntu-base.qcow2, 64G" <<< "$salida" && ok "--dry-run --gluster-cluster --imagen ubuntu-base: copia completa (64G)" || ko "--imagen ubuntu-base no copia ubuntu-base"
 
     comprueba "el --dry-run no ha creado ningún disco" bash -c "[ ! -e '$SILO/pruebas1.qcow2' ] && [ ! -e '$SILO/pruebas1-vdb.qcow2' ]"
@@ -627,16 +633,27 @@ espera_ssh() {   # DOMINIO IP
 
 fase_d() {
     local PD="${PREFIJO:-$USUARIO}" PF="${PREFIJO:+$PREFIJO-}"
-    local -a PO=()
+    local -a PO=() IO=()
     if [[ -n "${PREFIJO:-}" ]]; then PO=( --prefijo "$PREFIJO" ); fi
-    titulo "Fase D: --examen-glusterfs${PREFIJO:+ (prefijo $PREFIJO)}"
+    # Último número de la IP de server1: el del script, salvo IP_INICIAL
+    local IPI="${IP_INICIAL:-10}"
+    if [[ ! "$IPI" =~ ^[0-9]+$ ]]; then
+        echo "IP_INICIAL debe ser un número (el último de la IP de server1): '$IPI'" >&2
+        exit 1
+    fi
+    if [[ -n "${IP_INICIAL:-}" ]]; then IO=( --ip-inicial "$IPI" ); fi
+    titulo "Fase D: --examen-glusterfs${PREFIJO:+ (prefijo $PREFIJO)}${IP_INICIAL:+ (IPs desde la .$IPI)}"
     descubrir_red
 
     local salida rc inicio i h ip d
-    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --dry-run --examen-glusterfs 2>&1)"; rc=$?
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --dry-run --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
     if [[ $rc != 0 ]]; then
         ko "el --dry-run de --examen-glusterfs falla con código $rc"
         echo "$salida" | head -12 | sed 's/^/    | /'
+        if [[ $rc == 42 ]]; then
+            echo "  Si esas IPs las tienen máquinas tuyas que quieres conservar, repite con otras:"
+            echo "    IP_INICIAL=N ${PREFIJO:+PREFIJO=$PREFIJO }bash $0 d      (los nodos usarán de la .N a la .N+3)"
+        fi
         exit 1
     fi
     if grep -q "se van a eliminar estos elementos" <<< "$salida" && [[ -z "${LIMPIAR:-}" ]]; then
@@ -654,7 +671,7 @@ fase_d() {
     titulo "D1: --examen-glusterfs"
     D_PENDIENTE=( ${PO[@]+"${PO[@]}"} --eliminar server1 server2 server3 server4 gluster-base )
     inicio=$SECONDS
-    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs 2>&1)"; rc=$?
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
     echo "$salida" >> "$LOG"
     info "tiempo total: $(( SECONDS - inicio ))s"
     [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -20 | sed 's/^/    | /'; }
@@ -680,7 +697,7 @@ fase_d() {
     comprobar_nodos_examen() {   # TEXTO
         local i h ip d
         for i in 0 1 2 3; do
-            h="server$(( i + 1 ))"; d="${PD}-$h"; ip="${GW%.*}.$(( 10 + i ))"
+            h="server$(( i + 1 ))"; d="${PD}-$h"; ip="${GW%.*}.$(( IPI + i ))"
             if ! espera_ssh "$d" "$ip"; then
                 ko "$h ($1): no responde por SSH en $ip"
                 continue
@@ -714,11 +731,11 @@ fase_d() {
         for i in 1 2 3 4; do virsh start "${PD}-server$i" >>"$LOG" 2>&1; done
     fi
     comprobar_nodos_examen "recién creado"
-    en_vm "${GW%.*}.13" "podman --version" 2>>"$LOG" | sed 's/^/    | server4: /'
+    en_vm "${GW%.*}.$(( IPI + 3 ))" "podman --version" 2>>"$LOG" | sed 's/^/    | server4: /'
 
     # ---------- D3: cambiar algo, revertir la instantánea y comprobar que vuelve ----------
     titulo "D3: cambios, snapshot-revert con la orden del resumen y vuelta al estado inicial"
-    ip="${GW%.*}.10"
+    ip="${GW%.*}.$IPI"
     en_vm "$ip" "sudo touch /gluster1/marca-de-prueba && sudo gluster peer probe server2" >>"$LOG" 2>&1
     en_vm_es "$ip" "server1: el cambio está hecho (un par y un fichero)" "Number of Peers: 1" "sudo gluster peer status"
     orden="$(grep -E '^  for n in .*; do virsh snapshot-revert ' <<< "$salida" | head -1)"

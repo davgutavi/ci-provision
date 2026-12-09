@@ -109,6 +109,9 @@ crean (la D, también si se interrumpe a medias). Variables:
   sin ella la batería se detiene si `--examen-glusterfs` fuera a eliminar algo.
 - `PREFIJO=xxx`: en las fases C y D, crea los nodos como `xxx-server1`..`4`, para
   no chocar con los que tengas con los nombres normales.
+- `IP_INICIAL=N`: en la fase D (y en los dos `--dry-run` del clúster de la fase A),
+  pasa `--ip-inicial N`. Hace falta con `PREFIJO` si tus `server1`..`4` ya tienen
+  las IPs `.10` a `.13`.
 - `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar. Como la
   clave de pruebas se borra, solo se podrá entrar en ellas por consola.
 - `SIN_MYSQL=1`: en la fase C, omite la prueba de MySQL (unos 3 minutos).
