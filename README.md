@@ -26,6 +26,9 @@ Todas las máquinas que crea tienen:
   elimina su dominio, dejando solo el disco `qcow2` listo para hacer copias.
 - `--gluster-cluster`: construye **toda** la infraestructura del boletín 2, epígrafe 2.4
   (imagen base + `server1`..`server4`) en un solo comando.
+- `--examen-glusterfs`: deja de cero la **infraestructura de los controles de GlusterFS**
+  (la del boletín 2 con siete discos por nodo y Podman en `server4`), con los nodos
+  apagados y una instantánea de recién creados.
 - `--base`: usa como imagen de partida una que ya tengas en el silo (por ejemplo,
   tu imagen base GlusterFS), en lugar de la imagen cloud.
 - `--ssh-pass`: da una contraseña a `administrador` y permite entrar por SSH escribiéndola,
@@ -37,7 +40,7 @@ Todas las máquinas que crea tienen:
 - `--listar`, `--eliminar` y `--eliminar-todo`: ver y eliminar lo que ya tienes, con sus
   discos, sin tocar nunca un disco que use otra máquina.
 - Sin argumentos (o con `--menu`): un **asistente con menús** que hace todo lo anterior
-  y te enseña el comando equivalente antes de ejecutarlo.
+  (salvo `--examen-glusterfs`) y te enseña el comando equivalente antes de ejecutarlo.
 
 ---
 
@@ -147,6 +150,7 @@ Ejecuta siempre desde tu silo:
 ```bash
 ./ci-provision.sh [opciones] MAQUINA [IP]
 ./ci-provision.sh [opciones] --gluster-cluster
+./ci-provision.sh [opciones] --examen-glusterfs
 ./ci-provision.sh --listar
 ./ci-provision.sh --eliminar MAQUINA [MAQUINA...]
 ./ci-provision.sh --eliminar-todo
@@ -173,12 +177,13 @@ De `MAQUINA` (por ejemplo `server1`) salen el nombre del dominio en libvirt
 | `--extra-disks` | Crea y conecta 6 discos extra de 40G (`vdb`..`vdg`). Ver [SERVER1 del boletín 2](#caso-server1) |
 | `--glusterfs` | Construye una imagen base GlusterFS y deja solo el disco. Ver [solo la imagen base](#caso-imagen-base) |
 | `--gluster-cluster` | Construye la infraestructura completa del boletín 2, epígrafe 2.4. Ver [infraestructura GlusterFS](#caso-cluster) |
+| `--examen-glusterfs` | La infraestructura de los controles de GlusterFS, de cero. Ver [infraestructura de los controles](#caso-examen) |
 | `--base FICHERO` | Imagen del silo de la que hacer la copia, en lugar de la imagen cloud. Con `--gluster-cluster`, los nodos parten de ella y no se construye la base. El script deduce de qué sistema es; si no lo sabe, te avisa y puedes indicarlo con `--imagen`. Ver [si ya tienes tu imagen base](#caso-base-propia) |
 | `--ssh-pass -` | Te pide una contraseña para `administrador` y permite entrar por SSH escribiéndola. Solo caracteres ASCII. También se puede escribir en la orden (`--ssh-pass CONTRASEÑA`), pero entonces la ven los demás usuarios del servidor mientras se ejecuta y queda en tu historial |
 | `--no-root` | No habilita al usuario `root` |
 | `--no-virt-viewer` | No habilita la consola gráfica. La consola de texto (`virsh console`) sigue funcionando |
 | `--limpiar` | Si ya existen los dominios o discos que el script va a crear, los elimina antes, previa confirmación. **Solo esos** |
-| `--si` | Da por contestadas que sí las confirmaciones de `--limpiar`, `--eliminar` y `--eliminar-todo`. Solo hace falta si lanzas el script sin terminal (desde otro script): entonces, sin `--si`, no elimina nada |
+| `--si` | Da por contestadas que sí las confirmaciones de `--limpiar`, `--examen-glusterfs`, `--eliminar` y `--eliminar-todo`. Solo hace falta si lanzas el script sin terminal (desde otro script): entonces, sin `--si`, no elimina nada |
 | `--listar` | Muestra tus máquinas (estado, IP, discos) y los discos del silo que no usa ninguna |
 | `--eliminar MAQUINA...` | Elimina esas máquinas con sus discos y sus ficheros cloud-init, previa confirmación |
 | `--eliminar-todo` | Elimina todas tus máquinas con sus discos y ofrece borrar los discos que queden sin máquina |
@@ -412,8 +417,115 @@ boletín 2. Para crear una máquina suelta a partir de esa imagen también sirve
 ./ci-provision.sh --base gluster-base.qcow2 server1 192.168.XXX.10
 ```
 
+<a id="caso-examen"></a>
+## 🟪 **4️⃣ Infraestructura de los controles de GlusterFS**
+
+```bash
+./ci-provision.sh --examen-glusterfs
+```
+
+Solo si te lo pide tu profesor. Deja la infraestructura de los controles de
+GlusterFS **recién creada, desde cero**, con una sola orden. No está en el
+asistente.
+
+**Qué hace, en este orden:**
+
+1. **Elimina lo que ya tengas** de esta infraestructura: las máquinas
+   `usuario-server1`..`usuario-server4`, los discos que va a crear
+   (`server1.qcow2`, `server1-vdb.qcow2`...) y la imagen base
+   `gluster-base.qcow2`. **Se pierde todo lo que hayas hecho en esas máquinas**
+   (por ejemplo, el boletín 2). Antes te enseña la lista exacta de las máquinas
+   y los discos que va a eliminar y te pregunta; si contestas que no, no crea ni
+   elimina nada. Nunca toca otras máquinas ni otros ficheros de tu silo: si una
+   de esas máquinas tenía un disco con otro nombre, ese disco se queda.
+2. **Construye la imagen base** `gluster-base.qcow2`, como en el
+   [boletín 2](#caso-cluster): Ubuntu 24.04 con `glusterfs-server` instalado y
+   `glusterd` habilitado.
+3. **Crea los cuatro nodos** (a `server4` le instala además Podman) y espera a
+   que terminen de configurarse. Después los apaga y los vuelve a arrancar, para
+   que usen su configuración definitiva.
+4. **Los apaga y toma de cada uno la instantánea `estado_inicial`**, con la
+   máquina apagada. **Los deja apagados.**
+
+**La infraestructura que queda:**
+
+| | Cada nodo (`server1`..`server4`) |
+|---|---|
+| Máquina | `usuario-server1`..`usuario-server4`, con nombre de host `server1`..`server4` |
+| IP fija | `192.168.XXX.10`, `.11`, `.12` y `.13` de tu red |
+| Sistema | Ubuntu 24.04, copia COW de `gluster-base.qcow2` |
+| RAM y vCPU | 1 GB y 1 vCPU |
+| Discos extra | **Siete** de 40G: `vdb`..`vdh` |
+| Formateados | `vdb`, `vdc` y `vdd`, en xfs y montados en `/gluster1`, `/gluster2` y `/gluster3` (desde `/etc/fstab`) |
+| Sin formatear | `vde`, `vdf`, `vdg` y `vdh`: sin particiones ni sistema de ficheros |
+| GlusterFS | `glusterfs-server` instalado y `glusterd` habilitado (arranca con el nodo) |
+| Podman | Instalado **solo en `server4`** |
+| `/etc/hosts` | Con los cuatro nombres (`server1`..`server4`) y sus IP |
+| Acceso | `ssh administrador@IP` con tu clave pública (`sudo` sin contraseña); por consola, `root` con contraseña `s1st3mas`. Ver [accesos](#accesos) |
+
+Tarda unos cinco minutos: algo más que la infraestructura del boletín 2, porque
+instala Podman y, al final, apaga los nodos y toma las instantáneas. Al terminar
+enseña un resumen con todo esto y con las órdenes de abajo.
+
+Para **arrancarlos** (en lugar de `usuario`, tu usuario, o tu `--prefijo` si
+usaste uno):
+
+```bash
+for n in server1 server2 server3 server4; do virsh start usuario-$n; done
+```
+
+Para **volver a dejarlos como recién creados** sin construirlos de nuevo, se
+revierte la instantánea `estado_inicial` de los cuatro. Se pierde todo lo que
+hayas hecho en ellos. No hace falta apagarlos antes: los que estén encendidos se
+apagan. Quedan apagados; después, arráncalos como arriba:
+
+```bash
+for n in server1 server2 server3 server4; do virsh snapshot-revert usuario-$n estado_inicial; done
+```
+
+Si algún nodo se quedó sin la instantánea, el resumen lo dice y te da la orden
+sin él.
+
+> ⚠️ **No borres `gluster-base.qcow2`** mientras existan los nodos: son copias suyas.
+
+**Opciones:** se combina solo con `--si`, `--prefijo`, `--ip-inicial`, `--red`,
+`--ram`, `--vcpus`, `--no-root`, `--no-virt-viewer` y `--dry-run` (`--limpiar` se
+admite, pero no hace falta). Con cualquier otra opción de crear o gestionar
+máquinas, o con un nombre de máquina, da el error 10 y no toca nada. Con
+`--dry-run` te enseña lo que eliminaría y crearía, sin hacerlo.
+
+**Crea lo mismo que** `./ci-provision.sh --limpiar --gluster-cluster --discos-nodo 7`,
+salvo dos cosas: esa orden no instala Podman en `server4` y deja los nodos
+encendidos y sin instantánea.
+
+**Si algo falla:**
+
+- **Discos que no se pueden eliminar** (error 21): los usa otra máquina o hay
+  copias suyas. Pasa, por ejemplo, con nodos hechos a mano cuyos discos se llaman
+  de otra forma: elimínalos antes con `--eliminar`, que borra los discos que
+  tienen conectados. Si los discos de una máquina tuya están fuera del silo,
+  tienes que eliminarla tú con `virsh`.
+- **Algo responde ya en una IP** (error 42): suele ser un nodo hecho a mano que
+  está encendido. Elimínalo también con `--eliminar`.
+- **Otra máquina tuya tiene una de las IPs** (error 42): el mensaje te da la
+  orden para eliminarla.
+- **El DHCP de tu red ocupa las `.10` a `.13`** (error 42): el mensaje te da la
+  orden con `--ip-inicial` y el número que vale en tu red.
+- **Un nodo se queda sin la instantánea** (no se apagó a tiempo, o no terminó de
+  configurarse): el resumen lo marca con `OJO`. Lo más seguro es repetir la
+  orden, que elimina los cuatro nodos y los vuelve a crear.
+- **cloud-init informa de errores en un nodo**: el resumen también lo marca con
+  `OJO`. El nodo tiene la instantánea, pero guarda ese estado: repite la orden.
+  Si el nodo es `server4`, el resumen dice además que Podman está sin confirmar.
+- **Interrumpes la orden** (Ctrl+C) cuando los nodos ya están creados: no se
+  deshace nada y pueden quedar unos nodos con la instantánea y otros sin ella.
+  Repite la orden.
+- **Falla la imagen base** (error 71): la máquina se conserva para que puedas
+  mirarla. Repite la misma orden y la vuelve a construir.
+
 ---
 
+<a id="accesos"></a>
 # 6. 🔐 Accesos configurados
 
 ## Usuario `administrador`
@@ -505,7 +617,7 @@ esos directorios los puedes borrar cuando quieras.
 | **15** | Tamaño de disco no válido, o menor que la imagen de partida | Formato `40G`, `20G`, `512M`; nunca menor que la imagen |
 | **16** | Nombre de disco o de imagen no válido | Solo el nombre del fichero, sin rutas |
 | **20** | Nombre de máquina o prefijo (`--prefijo`) no válido | Solo letras, números y guiones; sin tu usuario delante |
-| **21** | Ya existe el dominio o algún disco, o un disco lo usa otra máquina | El mensaje indica cómo eliminarlos, o usa `--limpiar` |
+| **21** | Ya existe el dominio o algún disco, o un disco lo usa otra máquina | El mensaje indica cómo eliminarlos, o usa `--limpiar` (con `--examen-glusterfs` ya va incluido) |
 | **22** | No hay nada que eliminar, o no se ha podido eliminar | Comprueba el nombre con `--listar` |
 | **23** | Había que confirmar y no hay terminal para preguntar | Ejecútalo desde una terminal, o añade `--si` si de verdad quieres hacerlo sin preguntas |
 | **30** | No existe el silo | Crear `$HOME/imagenesMV` y mapearlo en el hipervisor |
@@ -515,12 +627,12 @@ esos directorios los puedes borrar cuando quieras.
 | **39** | La imagen indicada con `--base` no existe, no es un `qcow2`, le falta la imagen de la que es copia o es el disco de una máquina; o no está `/home/ssoo-shared/ubuntu-base.qcow2` (con `--imagen ubuntu-base`) | Revisa el nombre; debe estar en el silo. Sin ubuntu-base, usa la imagen por defecto |
 | **40** | No se encuentra tu red virtual, o el nombre dado a `--red` no es válido | Créala con el nombre `TU_USUARIO-red`, o usa `--red` |
 | **41** | IP no válida o fuera de tu red | El mensaje indica las IPs libres de tu red |
-| **42** | IP ocupada: por el DHCP, por una reserva, por otra de tus máquinas o por algo que ya responde en ella | El mensaje indica las IPs libres de tu red (y, en el clúster, qué `--ip-inicial` usar) |
+| **42** | IP ocupada: por el DHCP, por una reserva, por otra de tus máquinas o por algo que ya responde en ella | El mensaje indica las IPs libres de tu red (y, en el clúster, qué `--ip-inicial` usar). Con `--examen-glusterfs`, si la IP la tiene una máquina tuya, indica cómo eliminarla |
 | **43** | No se puede interpretar la red | Revisar `virsh net-dumpxml TU_RED` |
 | **44** | Tienes varias redes virtuales | Indica cuál con `--red` |
 | **45** | Tu red virtual está inactiva | `virsh net-start TU_RED` |
 | **70** | No se ha podido confirmar que la imagen base GlusterFS haya terminado, o no se ha apagado | Reintentar; revisar la carga del servidor |
-| **71** | cloud-init ha fallado en la imagen base GlusterFS | La máquina se conserva: revísala con `virsh console`; después repite con `--limpiar` |
+| **71** | cloud-init ha fallado en la imagen base GlusterFS | La máquina se conserva: revísala con `virsh console`; después repite con `--limpiar` (con `--examen-glusterfs`, la misma orden) |
 
 ---
 

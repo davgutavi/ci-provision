@@ -338,7 +338,10 @@ remedio_ip() {
     local n
     if $CLUSTER; then
         n="$(sugerir_ip_inicial)"
-        if [[ -n "$n" ]]; then
+        if [[ -n "$n" ]] && $EXAMEN; then
+            printf '%s' "Para el clúster hacen falta ${#CLUSTER_NODOS[@]} IPs fijas seguidas. Hay hueco a partir de la .$n:
+  $(orden_examen) --ip-inicial $n"
+        elif [[ -n "$n" ]]; then
             printf '%s' "Para el clúster hacen falta ${#CLUSTER_NODOS[@]} IPs fijas seguidas. Hay hueco a partir de la .$n:
   $0 --gluster-cluster --ip-inicial $n"
         else
@@ -440,6 +443,12 @@ comprobar_ip_en_uso() {   # IP DOMINIO_QUE_LA_RECIBIRÁ
             else
                 orden="$0 --prefijo ${dom%%-*} --eliminar ${dom#*-}"
             fi
+            if $EXAMEN; then
+                # Las IPs de la infraestructura son fijas: no se propone otra
+                error 42 "La IP '$ip', que es la de '$vm', ya la tiene asignada tu máquina '$dom'.
+Dos máquinas con la misma IP no se pueden comunicar. Elimina antes esa máquina y repite la orden:
+  $orden"
+            fi
             error 42 "La IP '$ip' ya la tiene asignada tu máquina '$dom'. Dos máquinas con la misma IP no se pueden comunicar.
 Elige otra IP, o elimina antes esa máquina: $orden
 IPs libres para asignación fija:
@@ -447,6 +456,16 @@ $(free_ip_blocks)"
         fi
     done
     if ! $propia && command -v ping >/dev/null 2>&1 && ping -c1 -W1 "$ip" >/dev/null 2>&1; then
+        if $EXAMEN; then
+            # Suelen ser los nodos del boletín hechos a mano y encendidos: otra
+            # IP cambiaría las del control
+            orden="$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }"
+            error 42 "Algo responde ya en la IP '$ip', que es la de '$vm': casi seguro, una máquina tuya
+hecha a mano. Mira cuál es, elimínala con sus discos y repite la orden:
+  ${orden}--listar
+  ${orden}--eliminar MAQUINA [MAQUINA...]
+Si no sale ahí, búscala con: virsh list --all"
+        fi
         error 42 "Algo responde ya en la IP '$ip' (otra máquina de tu red virtual, o creada a mano).
 Si se la asignas también a '$vm', ninguna de las dos funcionará bien. Elige otra IP.
 IPs libres para asignación fija:

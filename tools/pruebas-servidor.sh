@@ -7,17 +7,23 @@
 #   bash tools/pruebas-servidor.sh a        Fase A: validaciones. NO crea nada.
 #   bash tools/pruebas-servidor.sh b        Fase B: máquinas sueltas (pruebas1, pruebasgluster, pruebasnoble)
 #   bash tools/pruebas-servidor.sh c        Fase C: clúster GlusterFS (gluster-base, server1..4)
+#   bash tools/pruebas-servidor.sh d        Fase D: --examen-glusterfs (gluster-base, server1..4)
 #   bash tools/pruebas-servidor.sh todas
 #
 # Variables opcionales:
 #   LIMPIAR=1        En la fase C, pasa --limpiar al script si ya existen
 #                    server1..4 o gluster-base (el propio script enumera qué borra).
+#                    En la fase D, deja que --examen-glusterfs elimine lo que ya
+#                    exista (sin ella, la batería se detiene antes de crear nada).
 #   CONSERVAR=1      No eliminar las máquinas de prueba ni el clúster al terminar
 #                    (como la clave de pruebas se borra, solo se podrá entrar en
 #                    ellas por consola). Sin ella, no queda nada en marcha.
 #   SIN_MYSQL=1      En la fase C, omitir la prueba de MySQL en Podman (unos 3 min).
-#   PREFIJO=xxx      En la fase C, crear el clúster como xxx-server1..4 (con
+#   PREFIJO=xxx      En las fases C y D, crear el clúster como xxx-server1..4 (con
 #                    --prefijo), para no chocar con tus máquinas server1..4.
+#   IP_INICIAL=N     En la fase D (y en los dos --dry-run del clúster de la fase A),
+#                    pasa --ip-inicial N: los nodos usan de la .N a la .N+3. Hace
+#                    falta con PREFIJO si tus server1..4 ya tienen las .10 a .13.
 #
 # Para entrar en las máquinas de prueba la batería usa una clave de usar y
 # tirar: la genera al empezar (sin frase de paso, en un directorio propio de
@@ -61,8 +67,9 @@ comprueba() {
 }
 
 # Ejecuta el script sin teclado, para que ninguna orden pueda quedarse
-# esperando, y con --si: las confirmaciones de --limpiar y --eliminar las da la
-# batería (sin terminal y sin --si, el script se negaría con el error 23)
+# esperando, y con --si: las confirmaciones de --limpiar, --eliminar y
+# --examen-glusterfs las da la batería (sin terminal y sin --si, el script se
+# negaría con el error 23)
 ejecutar_script() {
     bash "$SCRIPT" --si "$@" </dev/null
 }
@@ -222,6 +229,9 @@ fase_a() {
     espera_codigo 41 "IP mal formada"                          --dry-run pruebas1 192.168.1.999
     espera_codigo 42 "IP dentro del rango DHCP"                --dry-run pruebas1 "$IP_DHCP"
     espera_codigo 10 "--gluster-cluster con MAQUINA"           --dry-run --gluster-cluster pruebas1
+    espera_codigo 10 "--examen-glusterfs con MAQUINA"          --dry-run --examen-glusterfs pruebas1
+    espera_codigo 10 "--examen-glusterfs con --base"           --dry-run --examen-glusterfs --base gluster-base.qcow2
+    espera_codigo 10 "--examen-glusterfs con --eliminar"       --examen-glusterfs --eliminar pruebas1
     espera_codigo 10 "--imagen desconocida"                    --dry-run --imagen fedora pruebas1
     espera_codigo 10 "--imagen ubuntu-base en una máquina suelta" --dry-run --imagen ubuntu-base pruebas1
     espera_codigo 10 "--imagen desconocida con --base"         --dry-run --imagen fedora --base debian12.qcow2 pruebas1
@@ -239,9 +249,12 @@ fase_a() {
     grep -q -- '--os-variant ubuntu24.04' <<< "$salida" && grep -q "copia COW de $NOBLE" <<< "$salida" && ok "--dry-run: por defecto, Ubuntu 24.04 ($NOBLE)" || ko "la imagen por defecto no es Noble"
     salida="$(ejecutar_script --dry-run --prefijo demo --imagen debian12 pruebas1 2>&1)"
     grep -q -- '--os-variant debian12' <<< "$salida" && grep -q "copia COW de debian12.qcow2" <<< "$salida" && ok "--dry-run --imagen debian12: Debian 12" || ko "--imagen debian12 no cambia la imagen"
-    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster 2>&1)"
+    # Si las .10 a .13 ya las tienen otras máquinas del usuario, con IP_INICIAL
+    local -a io=()
+    if [[ -n "${IP_INICIAL:-}" ]]; then io=( --ip-inicial "$IP_INICIAL" ); fi
+    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster ${io[@]+"${io[@]}"} 2>&1)"
     grep -q "copia COW de $NOBLE, 40G" <<< "$salida" && ok "--dry-run --gluster-cluster: base COW de $NOBLE" || ko "la base del clúster no sale de la imagen de Ubuntu"
-    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster --imagen ubuntu-base 2>&1)"
+    salida="$(ejecutar_script --dry-run --prefijo demo --gluster-cluster --imagen ubuntu-base ${io[@]+"${io[@]}"} 2>&1)"
     grep -q "copia completa de /home/ssoo-shared/ubuntu-base.qcow2, 64G" <<< "$salida" && ok "--dry-run --gluster-cluster --imagen ubuntu-base: copia completa (64G)" || ko "--imagen ubuntu-base no copia ubuntu-base"
 
     comprueba "el --dry-run no ha creado ningún disco" bash -c "[ ! -e '$SILO/pruebas1.qcow2' ] && [ ! -e '$SILO/pruebas1-vdb.qcow2' ]"
@@ -591,16 +604,183 @@ fase_c() {
 }
 
 ########################################
+# Fase D: --examen-glusterfs (la infraestructura de los controles)
+########################################
+
+# Lo que la fase D ha creado y todavía no ha eliminado: lo elimina al salir,
+# también si la batería se interrumpe a medias
+D_PENDIENTE=()
+limpieza_pendiente() {
+    if (( ${#D_PENDIENTE[@]} > 0 )) && [[ -z "${CONSERVAR:-}" ]]; then
+        echo
+        echo "  · eliminando lo que había creado la fase D…"
+        ejecutar_script "${D_PENDIENTE[@]}" >>"$LOG" 2>&1
+    fi
+    D_PENDIENTE=()
+}
+
+# Espera a que un nodo arrancado responda por SSH en su IP
+espera_ssh() {   # DOMINIO IP
+    local d="$1" ip="$2" i
+    for i in $(seq 60); do
+        if virsh domifaddr "$d" --source agent 2>/dev/null | grep " $ip/" >/dev/null && en_vm "$ip" true 2>/dev/null; then
+            return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+
+fase_d() {
+    local PD="${PREFIJO:-$USUARIO}" PF="${PREFIJO:+$PREFIJO-}"
+    local -a PO=() IO=()
+    if [[ -n "${PREFIJO:-}" ]]; then PO=( --prefijo "$PREFIJO" ); fi
+    # Último número de la IP de server1: el del script, salvo IP_INICIAL
+    local IPI="${IP_INICIAL:-10}"
+    if [[ ! "$IPI" =~ ^[0-9]+$ ]]; then
+        echo "IP_INICIAL debe ser un número (el último de la IP de server1): '$IPI'" >&2
+        exit 1
+    fi
+    if [[ -n "${IP_INICIAL:-}" ]]; then IO=( --ip-inicial "$IPI" ); fi
+    titulo "Fase D: --examen-glusterfs${PREFIJO:+ (prefijo $PREFIJO)}${IP_INICIAL:+ (IPs desde la .$IPI)}"
+    descubrir_red
+
+    local salida rc inicio i h ip d
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --dry-run --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
+    if [[ $rc != 0 ]]; then
+        ko "el --dry-run de --examen-glusterfs falla con código $rc"
+        echo "$salida" | head -12 | sed 's/^/    | /'
+        if [[ $rc == 42 ]]; then
+            echo "  Si esas IPs las tienen máquinas tuyas que quieres conservar, repite con otras:"
+            echo "    IP_INICIAL=N ${PREFIJO:+PREFIJO=$PREFIJO }bash $0 d      (los nodos usarán de la .N a la .N+3)"
+        fi
+        exit 1
+    fi
+    if grep -q "se van a eliminar estos elementos" <<< "$salida" && [[ -z "${LIMPIAR:-}" ]]; then
+        echo "  --examen-glusterfs eliminaría esto, que ya existe:"
+        echo "$salida" | sed -n '/se van a eliminar/,/dry-run: no se elimina/p' | sed 's/^/    | /'
+        echo
+        echo "  Si quieres que lo elimine, repite con:"
+        echo "    LIMPIAR=1 bash $0 d      (o, para no tocarlo: PREFIJO=prueba bash $0 d)"
+        exit 1
+    fi
+    grep -q "instala Podman al crearse" <<< "$salida" && ok "el plan anuncia Podman en server4" || ko "el plan no menciona Podman"
+    grep -q "instantánea estado_inicial" <<< "$salida" && ok "el plan anuncia la instantánea" || ko "el plan no menciona la instantánea"
+
+    # ---------- D1: la infraestructura, de cero ----------
+    titulo "D1: --examen-glusterfs"
+    D_PENDIENTE=( ${PO[@]+"${PO[@]}"} --eliminar server1 server2 server3 server4 gluster-base )
+    inicio=$SECONDS
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
+    echo "$salida" >> "$LOG"
+    info "tiempo total: $(( SECONDS - inicio ))s"
+    [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -20 | sed 's/^/    | /'; }
+    echo "$salida" | grep -E "operativa tras|Base lista|apagada, con la instantánea|Deshaciendo|AVISO|ERROR|OJO" | sed 's/^/    | /'
+    grep -q "Estado       : apagados, cada uno con la instantánea estado_inicial" <<< "$salida" \
+        && ok "el resumen dice que quedan apagados y con la instantánea" || ko "el resumen no da los cuatro por apagados y con instantánea"
+    grep -q "Podman       : instalado en server4" <<< "$salida" \
+        && ok "el resumen da Podman por instalado en server4" || ko "el resumen no da Podman por instalado"
+
+    comprueba "la base ya no existe como dominio" bash -c "! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
+    comprueba "gluster-base.qcow2 se conserva, COW de $NOBLE" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
+    for i in 0 1 2 3; do
+        h="server$(( i + 1 ))"; d="${PD}-$h"
+        comprueba "$h: apagado" bash -c "[ \"\$(virsh domstate $d)\" = 'shut off' ]"
+        comprueba "$h: con la instantánea estado_inicial" bash -c "virsh snapshot-list $d --name | grep -qx estado_inicial"
+        comprueba "$h: 8 discos virtio (vda + vdb..vdh)" bash -c "[ \"\$(virsh domblklist $d --inactive | grep -c '^ vd')\" = 8 ]"
+        comprueba "$h: sin ISO de cloud-init en la definición" bash -c "! virsh domblklist $d --inactive | grep -q cloudinit"
+        comprueba "$h: COW de gluster-base.qcow2" bash -c "[ \"\$(qemu-img info --output=json '$SILO/${PF}$h.qcow2' | jq -r '.\"backing-filename\"')\" = ${PF}gluster-base.qcow2 ]"
+    done
+
+    # ---------- D2: arrancarlos con la orden del resumen y mirarlos por dentro ----------
+    titulo "D2: arranque con la orden del resumen y estado inicial de cada nodo"
+    comprobar_nodos_examen() {   # TEXTO
+        local i h ip d
+        for i in 0 1 2 3; do
+            h="server$(( i + 1 ))"; d="${PD}-$h"; ip="${GW%.*}.$(( IPI + i ))"
+            if ! espera_ssh "$d" "$ip"; then
+                ko "$h ($1): no responde por SSH en $ip"
+                continue
+            fi
+            comprueba "$h ($1): on_reboot=restart en la definición en ejecución" reinicia_bien "$d"
+            en_vm_es "$ip" "$h ($1): hostname"                    "$h"       hostname
+            en_vm_es "$ip" "$h ($1): cloud-init sin errores ni avisos" "0"   "$CI_SIN_ERRORES"
+            en_vm_es "$ip" "$h ($1): 3 montajes xfs en /gluster*" "3"        "mount -t xfs | grep -c ' /gluster[123] '"
+            en_vm_es "$ip" "$h ($1): /gluster1 vacío"             "0"        "ls -A /gluster1 | wc -l"
+            en_vm_es "$ip" "$h ($1): vde..vdh sin formatear"      ""         "lsblk -no FSTYPE /dev/vde /dev/vdf /dev/vdg /dev/vdh | tr -d '\n '"
+            en_vm_es "$ip" "$h ($1): glusterd habilitado"         "enabled"  systemctl is-enabled glusterd
+            # Recién arrancado el nodo, glusterd puede estar aún arrancando
+            # ("activating"): se le da hasta un minuto
+            en_vm_es "$ip" "$h ($1): glusterd en ejecución"       "active"   "for i in \$(seq 1 30); do [ \"\$(systemctl is-active glusterd)\" = activating ] || break; sleep 2; done; systemctl is-active glusterd"
+            en_vm_es "$ip" "$h ($1): sin TSP (ningún par)"        "Number of Peers: 0" "sudo gluster peer status"
+            en_vm_es "$ip" "$h ($1): /etc/hosts con los 4 nodos"  "4"        "grep -cE '^${GW%.*}\.[0-9]+ server[1-4]\$' /etc/hosts"
+            en_vm_es "$ip" "$h ($1): zona horaria"                "Europe/Madrid" "timedatectl show -p Timezone --value"
+            if [[ "$h" == server4 ]]; then
+                en_vm_es "$ip" "$h ($1): Podman instalado"        "si"       "command -v podman >/dev/null && echo si || echo no"
+            else
+                en_vm_es "$ip" "$h ($1): sin Podman"              "no"       "command -v podman >/dev/null && echo si || echo no"
+            fi
+        done
+    }
+    # La orden, tal como la da el resumen
+    local orden
+    orden="$(grep -E '^  for n in .*; do virsh start ' <<< "$salida" | head -1)"
+    if [[ -n "$orden" ]]; then
+        ok "el resumen da la orden de arrancarlos"
+        bash -c "$orden" >>"$LOG" 2>&1
+    else
+        ko "el resumen no da la orden de arrancarlos"
+        for i in 1 2 3 4; do virsh start "${PD}-server$i" >>"$LOG" 2>&1; done
+    fi
+    comprobar_nodos_examen "recién creado"
+    en_vm "${GW%.*}.$(( IPI + 3 ))" "podman --version" 2>>"$LOG" | sed 's/^/    | server4: /'
+
+    # ---------- D3: cambiar algo, revertir la instantánea y comprobar que vuelve ----------
+    titulo "D3: cambios, snapshot-revert con la orden del resumen y vuelta al estado inicial"
+    ip="${GW%.*}.$IPI"
+    en_vm "$ip" "sudo touch /gluster1/marca-de-prueba && sudo gluster peer probe server2" >>"$LOG" 2>&1
+    en_vm_es "$ip" "server1: el cambio está hecho (un par y un fichero)" "Number of Peers: 1" "sudo gluster peer status"
+    orden="$(grep -E '^  for n in .*; do virsh snapshot-revert ' <<< "$salida" | head -1)"
+    if [[ -n "$orden" ]]; then
+        ok "el resumen da la orden de revertirlos"
+        # Con -e, el bucle se detiene en el primer nodo que falle: sin él, solo
+        # contaría el resultado del último
+        bash -e -c "$orden" >>"$LOG" 2>&1 && ok "snapshot-revert de los cuatro, con los nodos encendidos" || ko "snapshot-revert ha fallado en algún nodo (mira el log)"
+    else
+        ko "el resumen no da la orden de revertirlos"
+    fi
+    for i in 1 2 3 4; do
+        comprueba "server$i: apagado tras revertir" bash -c "[ \"\$(virsh domstate ${PD}-server$i)\" = 'shut off' ]"
+    done
+    for i in 1 2 3 4; do virsh start "${PD}-server$i" >>"$LOG" 2>&1; done
+    comprobar_nodos_examen "tras revertir"
+
+    # ---------- Limpieza ----------
+    echo
+    if [[ -n "${CONSERVAR:-}" ]]; then
+        info "CONSERVAR=1: la infraestructura se conserva. Para eliminarla:"
+        echo "      $SCRIPT ${PREFIJO:+--prefijo $PREFIJO }--eliminar server1 server2 server3 server4 gluster-base"
+        info "OJO: la clave de pruebas se borra al terminar; solo podrás entrar por consola (root / s1st3mas)"
+    else
+        salida="$(ejecutar_script "${D_PENDIENTE[@]}" 2>&1)"; rc=$?
+        echo "$salida" >> "$LOG"
+        [[ $rc == 0 ]] && ok "infraestructura eliminada con --eliminar (nodos con instantánea incluidos)" || ko "--eliminar: código $rc"
+        comprueba "no queda ningún nodo ni la base" bash -c "! virsh list --all --name | grep -qE '^${PD}-(server[1-4]|gluster-base)$' && [ ! -e '$SILO/${PF}gluster-base.qcow2' ] && [ ! -e '$SILO/${PF}server1-vdh.qcow2' ]"
+    fi
+    D_PENDIENTE=()
+}
+
+########################################
 # Main
 ########################################
 [[ -f "$SCRIPT" ]] || { echo "No encuentro $SCRIPT"; exit 1; }
 
-# Clave de usar y tirar para entrar en las máquinas de prueba (fases B y C).
+# Clave de usar y tirar para entrar en las máquinas de prueba (fases B, C y D).
 # Se borra al salir, pase lo que pase (también con Ctrl+C).
 CLAVE_DIR=""
 if [[ "$FASE" != a ]]; then
     CLAVE_DIR="$(mktemp -d "$HOME/.ci-provision-pruebas.XXXXXX")" || { echo "No puedo crear el directorio de la clave de pruebas"; exit 1; }
-    trap 'rm -rf "$CLAVE_DIR"' EXIT
+    trap 'limpieza_pendiente; rm -rf "$CLAVE_DIR"' EXIT
     trap 'exit 130' INT TERM HUP
     chmod 700 "$CLAVE_DIR"
     ssh-keygen -q -t ed25519 -N '' -C "ci-provision-pruebas (desechable)" -f "$CLAVE_DIR/clave" || { echo "No puedo generar la clave de pruebas"; exit 1; }
@@ -619,8 +799,9 @@ case "$FASE" in
     a)     fase_a ;;
     b)     fase_b ;;
     c)     fase_c ;;
-    todas) fase_a; fase_b; fase_c ;;
-    *)     echo "Fase desconocida '$FASE'. Usa: a | b | c | todas"; exit 1 ;;
+    d)     fase_d ;;
+    todas) fase_a; fase_b; fase_c; fase_d ;;
+    *)     echo "Fase desconocida '$FASE'. Usa: a | b | c | d | todas"; exit 1 ;;
 esac
 
 # El --dry-run con el que se descubre la red deja sus ficheros: fuera

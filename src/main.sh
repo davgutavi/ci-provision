@@ -20,7 +20,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.0.4"
+VERSION="3.1.0"
 
 ########################################
 # Configuración general
@@ -87,6 +87,14 @@ UNIDADES_POSIBLES_NODO=(vdb vdc vdd vde vdf vdg vdh)
 DISCOS_NODO_DEFECTO=3
 UNIDADES_CLUSTER=()                               # las fija validar_opciones
 
+# Infraestructura de los controles de GlusterFS (--examen-glusterfs): el
+# clúster anterior con todos los discos por nodo y Podman en uno de ellos; al
+# terminar, los nodos quedan apagados y con una instantánea de recién creados
+OPCION_EXAMEN="--examen-glusterfs"
+NODO_PODMAN="server4"
+PAQUETE_PODMAN="podman"
+INSTANTANEA_INICIAL="estado_inicial"
+
 # Recursos por defecto de una máquina suelta
 RAM_MB_DEFECTO=2048
 VCPUS_DEFECTO=2
@@ -99,7 +107,7 @@ RAM_MB_MINIMO=512
 WAIT_TIMEOUT="${CI_PROVISION_WAIT_TIMEOUT:-300}"          # máximo antes de rendirse
 POLL_SECS="${CI_PROVISION_POLL_SECS:-3}"                  # cada cuánto se consulta
 GRACE_SECS="${CI_PROVISION_GRACE_SECS:-5}"                # margen si no se puede consultar cloud-init
-SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio de la base del clúster
+SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio (la base del clúster, el reinicio en frío y la entrega de --examen-glusterfs)
 
 ########################################
 # Opciones (valores por defecto)
@@ -107,6 +115,7 @@ SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio de la
 EXTRA_DISKS=false
 GLUSTERFS=false
 CLUSTER=false
+EXAMEN=false        # --examen-glusterfs
 LIMPIAR=false
 DRY_RUN=false
 NO_WAIT=false
@@ -164,6 +173,7 @@ DOMINIOS_CREADOS=()
 DISCOS_CREADOS=()
 DIRS_CREADOS=()          # directorios cloud-init nuevos de esta ejecución
 BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aunque falle lo siguiente
+ELIMINADO_ANTES=false     # true si se ha eliminado al empezar lo que ya existía (--limpiar, --examen-glusterfs)
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
 SALIDA_CONTROLADA=false   # true si se sale por un error propio (validaciones)
 INTERRUMPIDO=false        # true si el usuario pulsa Ctrl-C
@@ -229,10 +239,18 @@ revertir_cambios() {
     done
     if [[ -n "$BASE_CONSERVADA" && -e "$BASE_CONSERVADA" ]]; then
         echo "  - la imagen base $(basename "$BASE_CONSERVADA") ya estaba terminada y se conserva:" >&2
-        echo "    puedes reutilizarla con --base $(basename "$BASE_CONSERVADA")" >&2
+        if $EXAMEN; then
+            echo "    al repetir la orden se elimina y se vuelve a construir" >&2
+        else
+            echo "    puedes reutilizarla con --base $(basename "$BASE_CONSERVADA")" >&2
+        fi
     fi
 
-    echo "  (nada que existiera antes de ejecutar el script se ha tocado)" >&2
+    if $EXAMEN && $ELIMINADO_ANTES; then
+        echo "  (lo que existía antes se eliminó al empezar, como te avisó: repite la orden)" >&2
+    else
+        echo "  (nada que existiera antes de ejecutar el script se ha tocado)" >&2
+    fi
 }
 
 al_salir() {
@@ -257,7 +275,13 @@ al_salir() {
     if $CREACION_COMPLETA; then
         echo "Lo creado se conserva: no se deshace nada. Comprueba su estado con:" >&2
         echo "  virsh list --all" >&2
-        if $INTERRUMPIDO; then
+        if $EXAMEN; then
+            # Puede haberse cortado en la espera, en el reinicio en frío o con
+            # la mitad de las instantáneas tomadas: lo seguro es rehacerla
+            echo "OJO: la infraestructura ha quedado a medias: puede haber nodos encendidos y nodos" >&2
+            echo "     sin la instantánea ${INSTANTANEA_INICIAL}. Repite la orden, que los elimina y los vuelve a crear:" >&2
+            echo "       $ORDEN_EJECUTADA" >&2
+        elif $INTERRUMPIDO; then
             echo "OJO: no se ha expulsado el medio de cloud-init y la máquina se apagará en su primer" >&2
             echo "     reinicio. Cuando termine de configurarse, apágala y arráncala desde fuera" >&2
             echo "     (virsh shutdown NOMBRE; virsh start NOMBRE) antes de tomar instantáneas." >&2
@@ -280,6 +304,7 @@ ci-provision.sh $VERSION
 Uso:
   $0 [opciones] MAQUINA [IP]
   $0 [opciones] --gluster-cluster
+  $0 [opciones] $OPCION_EXAMEN
   $0 --listar
   $0 --eliminar MAQUINA [MAQUINA...]
   $0 --eliminar-todo
@@ -320,6 +345,14 @@ Opciones:
   --discos-nodo N      Discos extra por nodo del clúster, de ${DISCOS_NODO_DEFECTO} a ${#UNIDADES_POSIBLES_NODO[@]} (por defecto
                        ${DISCOS_NODO_DEFECTO}, como el boletín; con ${#UNIDADES_POSIBLES_NODO[@]}, como crea-entorno.sh). Solo los
                        tres primeros se formatean y se montan.
+  $OPCION_EXAMEN   La infraestructura de los controles de GlusterFS. Como
+                       --limpiar --gluster-cluster --discos-nodo ${#UNIDADES_POSIBLES_NODO[@]}: ELIMINA los nodos, la
+                       imagen base y sus discos si ya existen (previa confirmación) y
+                       los crea de nuevo, con Podman en ${NODO_PODMAN}; al terminar, los
+                       deja apagados y con la instantánea ${INSTANTANEA_INICIAL}. Solo se
+                       combina con --si, --prefijo, --ip-inicial, --red, --ram,
+                       --vcpus, --no-root, --no-virt-viewer y --dry-run
+                       (--limpiar sobra).
   --ip-inicial N       Último número de la IP del primer nodo del clúster (por defecto
                        ${CLUSTER_IP_INICIAL}: .${CLUSTER_IP_INICIAL} a .$(( CLUSTER_IP_INICIAL + ${#CLUSTER_NODOS[@]} - 1 ))). Útil si el DHCP de tu red las ocupa.
   --base FICHERO       Imagen del silo de la que hacer la copia COW (p.ej. una
@@ -333,8 +366,9 @@ Opciones:
                        crear, los elimina antes (solo esos; nada más), previa
                        confirmación
   --si                 Da por contestadas que sí las confirmaciones de --limpiar,
-                       --eliminar y --eliminar-todo. Sin terminal (p.ej. desde otro
-                       script) son obligatorias: sin --si no se elimina nada.
+                       $OPCION_EXAMEN, --eliminar y --eliminar-todo. Sin terminal
+                       (p.ej. desde otro script) son obligatorias: sin --si no se
+                       elimina nada.
   --red NOMBRE         Red virtual a usar (por defecto se busca ${USUARIO}-red)
   --prefijo PREFIJO    Sustituye a tu usuario en los nombres: dominio PREFIJO-MAQUINA
                        y, en ese caso, también los discos (PREFIJO-MAQUINA.qcow2)
@@ -364,9 +398,10 @@ Ver y eliminar lo que ya tienes:
   --eliminar-todo      Elimina todas tus máquinas (las ${USUARIO}-*) con sus discos y
                        ofrece borrar los discos del silo que queden sin máquina.
   --version            Muestra la versión del script
-  --menu               Asistente con menús para hacer todo lo anterior sin tener que
-                       recordar las opciones. Es lo que se abre al ejecutar el script
-                       sin argumentos desde una terminal.
+  --menu               Asistente con menús para hacer todo lo anterior (salvo
+                       $OPCION_EXAMEN) sin tener que recordar las opciones. Es lo
+                       que se abre al ejecutar el script sin argumentos desde una
+                       terminal.
 
 En todas las máquinas:
   - Usuario 'administrador' con tu clave pública ($PUBKEY_PATH) y
@@ -394,6 +429,7 @@ EOF
 # Parseo de opciones
 ########################################
 ARGS=()   # parámetros posicionales, los rellena parse_args
+ORDEN_EJECUTADA=""   # la orden tal como se escribió, para proponer repetirla
 parse_args() {
     ARGS=()
 
@@ -402,6 +438,7 @@ parse_args() {
             --extra-disks)     EXTRA_DISKS=true; shift ;;
             --glusterfs)       GLUSTERFS=true;   shift ;;
             --gluster-cluster) CLUSTER=true;     shift ;;
+            --examen-glusterfs) EXAMEN=true;     shift ;;
             --limpiar)         LIMPIAR=true;     shift ;;
             --dry-run)         DRY_RUN=true;     shift ;;
             --no-wait)         NO_WAIT=true;     shift ;;
@@ -475,7 +512,8 @@ Sin ella, 'administrador' no tiene contraseña y por SSH se entra con tu clave; 
     # historial ni la vean otros usuarios del servidor en 'ps'. El asistente,
     # que ya la ha pedido, la pasa por el entorno (que solo puede leer el
     # propio usuario) en lugar de en la línea de órdenes.
-    if [[ "$SSH_PASS" == "-" ]]; then
+    # Con --examen-glusterfs no se pide: --ssh-pass no se admite (aplicar_examen)
+    if [[ "$SSH_PASS" == "-" ]] && ! $EXAMEN; then
         if [[ -n "${CI_PROVISION_SSH_PASS:-}" ]]; then
             SSH_PASS="$CI_PROVISION_SSH_PASS"
             unset CI_PROVISION_SSH_PASS
@@ -501,6 +539,9 @@ decimal() {   # TEXTO
 
 # Comprobaciones de las opciones ya leídas: modos, parámetros y valores
 validar_opciones() {
+    if $EXAMEN; then
+        aplicar_examen
+    fi
     validar_modos
     if $CLUSTER; then
         validar_cluster
@@ -509,6 +550,47 @@ validar_opciones() {
     fi
     validar_valores
     validar_entorno_numerico
+}
+
+# --examen-glusterfs: --limpiar --gluster-cluster con todos los discos por
+# nodo. No admite nada que cambie el estado de partida del control (salvo los
+# recursos, la red, los nombres y el acceso de root).
+aplicar_examen() {
+    local par
+    local -a sobran=()
+    for par in "--listar:$LISTAR" "--eliminar:$ELIMINAR" "--eliminar-todo:$ELIMINAR_TODO" "--menu:$MENU" \
+               "--gluster-cluster:$CLUSTER" "--discos-nodo:${DISCOS_NODO_OPT:+true}" "--glusterfs:$GLUSTERFS" \
+               "--extra-disks:$EXTRA_DISKS" "--base:${BASE_OPT:+true}" "--imagen:${IMAGEN_OPT:+true}" \
+               "--disco:${DISCO_OPT:+true}" "--tam:$TAM_EXPLICITO" "--ssh-pass:${SSH_PASS:+true}" \
+               "--no-wait:$NO_WAIT"; do
+        if [[ "${par#*:}" == true ]]; then
+            sobran+=( "${par%%:*}" )
+        fi
+    done
+    if (( ${#sobran[@]} > 0 )); then
+        local lista
+        printf -v lista '%s, ' "${sobran[@]}"
+        error 10 "$OPCION_EXAMEN no se combina con ${lista%, }.
+Ya hace lo de --limpiar --gluster-cluster --discos-nodo ${#UNIDADES_POSIBLES_NODO[@]}. Solo admite --si, --prefijo,
+--ip-inicial, --red, --ram, --vcpus, --no-root, --no-virt-viewer y --dry-run (y --limpiar, que sobra)."
+    fi
+    if (( ${#ARGS[@]} > 0 )); then
+        error 10 "Con $OPCION_EXAMEN no se indica MAQUINA ni IP (sobra: '${ARGS[*]}'): crea ${CLUSTER_NODOS[*]}.
+Las IPs van de la .${CLUSTER_IP_INICIAL} en adelante (cámbialo con --ip-inicial N)."
+    fi
+    CLUSTER=true
+    LIMPIAR=true
+    DISCOS_NODO_OPT="${#UNIDADES_POSIBLES_NODO[@]}"
+}
+
+# La opción, con lo que se indicó al lanzarla y cambia lo que se crea. Como
+# elimina sin escribir --limpiar, sin el prefijo iría contra las otras máquinas
+# del alumno. No lleva --ip-inicial: lo añade quien propone otra.
+orden_examen() {
+    printf '%s' "$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }${RED_OPT:+--red $RED_OPT }${RAM_OPT:+--ram $RAM_OPT }${VCPUS_OPT:+--vcpus $VCPUS_OPT }"
+    if $NO_ROOT; then printf '%s' "--no-root "; fi
+    if $NO_GRAFICOS; then printf '%s' "--no-virt-viewer "; fi
+    printf '%s' "$OPCION_EXAMEN"
 }
 
 # Modos: --gluster-cluster, --listar, --eliminar, --eliminar-todo, --menu
@@ -1087,6 +1169,7 @@ main() {
         set -- --menu
     fi
 
+    ORDEN_EJECUTADA="$0${*:+ $*}"
     parse_args "$@"
     validar_opciones
     calcular_derivados

@@ -14,8 +14,8 @@ lib/validations.sh   Entorno, elección de la red, validación de IPs, imagen de
 lib/limpieza.sh      Conflictos con lo que ya existe y --limpiar
 lib/cloudinit.sh     Ficheros cloud-init y expulsión del medio
 lib/discos.sh        Creación de discos
-lib/espera.sh        Espera a que cloud-init termine
-lib/cluster.sh       Imagen base GlusterFS y --gluster-cluster
+lib/espera.sh        Espera a cloud-init, reinicio en frío e instantánea estado_inicial
+lib/cluster.sh       Imagen base GlusterFS, --gluster-cluster y --examen-glusterfs
 lib/gestion.sh       --listar, --eliminar y --eliminar-todo
 lib/asistente.sh     Asistente con menús (--menu), sobre whiptail
 ```
@@ -77,6 +77,7 @@ que se corrompe, etc.); están documentadas en la cabecera de cada mock.
 bash tools/pruebas-servidor.sh a       # validaciones: no crea nada
 bash tools/pruebas-servidor.sh b       # crea máquinas sueltas y las comprueba por SSH
 bash tools/pruebas-servidor.sh c       # crea el clúster GlusterFS y lo comprueba
+bash tools/pruebas-servidor.sh d       # crea la infraestructura de los controles y la comprueba
 bash tools/pruebas-servidor.sh todas
 ```
 
@@ -88,18 +89,29 @@ bash tools/pruebas-servidor.sh todas
 - **C**: el clúster por defecto, comprobado nodo a nodo; `gluster peer probe`;
   vDisperso montado en `server4` con MySQL en Podman encima (epígrafe 2.9), y
   los nodos rehechos con `--base gluster-base.qcow2 --discos-nodo 7`.
+- **D**: `--examen-glusterfs`. Los cuatro nodos quedan apagados, con la
+  instantánea `estado_inicial`, los siete discos y sin la ISO de cloud-init; se
+  arrancan y se comprueban por dentro (montajes, discos sin formatear,
+  `glusterd`, ningún par en el clúster y Podman solo en `server4`); se cambia
+  algo, se revierte la instantánea y se comprueba que vuelven al estado inicial.
 
-Para entrar en las máquinas, las fases B y C usan una **clave de usar y tirar**:
+Para entrar en las máquinas, las fases B, C y D usan una **clave de usar y tirar**:
 la batería la genera al empezar (en `~/.ci-provision-pruebas.XXXXXX`, sin frase
 de paso), se la da a las máquinas con `CI_PROVISION_PUBKEY` y la borra al
 terminar, pase lo que pase. No se usa ninguna clave tuya ni ningún agente SSH:
 si esa clave se filtrara, solo abriría las máquinas de prueba.
 
-Al terminar **no queda ninguna máquina en marcha**: B y C eliminan todo lo que
-crean. Variables:
+Al terminar **no queda ninguna máquina en marcha**: B, C y D eliminan todo lo que
+crean (la D, también si se interrumpe a medias). Variables:
 
 - `LIMPIAR=1`: en la fase C, pasa `--limpiar` al script si ya existen
-  `server1`..`4` o `gluster-base` (el script enumera qué borra).
+  `server1`..`4` o `gluster-base` (el script enumera qué borra). En la fase D,
+  sin ella la batería se detiene si `--examen-glusterfs` fuera a eliminar algo.
+- `PREFIJO=xxx`: en las fases C y D, crea los nodos como `xxx-server1`..`4`, para
+  no chocar con los que tengas con los nombres normales.
+- `IP_INICIAL=N`: en la fase D (y en los dos `--dry-run` del clúster de la fase A),
+  pasa `--ip-inicial N`. Hace falta con `PREFIJO` si tus `server1`..`4` ya tienen
+  las IPs `.10` a `.13`.
 - `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar. Como la
   clave de pruebas se borra, solo se podrá entrar en ellas por consola.
 - `SIN_MYSQL=1`: en la fase C, omite la prueba de MySQL (unos 3 minutos).
@@ -127,6 +139,22 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   una cadena de cualquier longitud) una copia que se conserva, ni una imagen
   cloud. El mapa de respaldos se lee una vez (`cargar_respaldos`); cargarlo
   dentro de `$(...)` no sirve, porque se pierde al salir de la subshell.
+- `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
+  convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
+  se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de
+  `server4` (cloudinit.sh), exigir a ese nodo el estado de cloud-init
+  (`EXIGIR_ESTADO_CI_DE`), `apagar_con_instantanea` tras el reinicio en frío
+  (espera.sh) y las líneas de más del resumen (cluster.sh). No borra por otro
+  camino: pasa por `comprobar_conflictos`. Un nodo que no pasa el reinicio en
+  frío, que no se apaga o cuya instantánea falla no detiene a los demás: se
+  anota en `NOTA_ENTREGA`, sale en el resumen y queda fuera de la orden de
+  revertir. Con `$EXAMEN` en falso, la salida y lo creado no cambian, y un test
+  lo comprueba comparando con la orden larga.
+- La instantánea de `--examen-glusterfs` se toma con la máquina apagada y sin
+  la ISO de cloud-init en la definición persistente: apagada, es interna a los
+  discos y, al revertirla, el nodo queda apagado y como recién creado; con la
+  ISO fallaría al revertirla. Un nodo en el que cloud-init informó de errores
+  la recibe igual, y el resumen lo marca.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
 - Con `--cloud-init`, virt-install arranca la máquina con una definición "de

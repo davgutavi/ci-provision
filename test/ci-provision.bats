@@ -1925,3 +1925,564 @@ PY
     [ "$(llamadas '^virsh start')" -eq 0 ]
     dominio_existe "${USUARIO}-server1"
 }
+
+#############################################
+# --examen-glusterfs: la infraestructura de los controles de GlusterFS
+#############################################
+
+# Ficheros cloud-init, discos y órdenes de virt-install que ha dejado una
+# orden, sin lo que cambia en cada ejecución
+huella() {
+    ( cd "$SILO" && ls && cat cloudinit-*/* ) | grep -v "instance-id"
+    grep "^virt-install" "$MOCK_STATE/log"
+}
+
+@test "--examen-glusterfs: cuatro nodos con siete discos, tres formateados" {
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "Infraestructura GlusterFS creada (--examen-glusterfs)"
+    assert_output --partial "vdb..vdh (7 × 40G) en cada nodo"
+    assert_output --partial "vdb, vdc y vdd en xfs, montados en /gluster1 /gluster2 /gluster3; vde..vdh sin formatear"
+    assert_output --partial "1024 MB / 1 por nodo"
+    local n u linea ip=10
+    for n in server1 server2 server3 server4; do
+        dominio_existe "${USUARIO}-$n"
+        linea="$(grep "^virt-install.*--name ${USUARIO}-$n " "$MOCK_STATE/log")"
+        [ "$(grep -o -- '--disk path=' <<< "$linea" | wc -l | tr -d ' ')" -eq 8 ]
+        for u in vdb vdc vdd vde vdf vdg vdh; do
+            [ -e "$SILO/$n-$u.qcow2" ]
+        done
+        grep -q "device: /dev/vdd" "$SILO/cloudinit-${USUARIO}-$n/cip-user.yaml"
+        run grep -c "/dev/vde" "$SILO/cloudinit-${USUARIO}-$n/cip-user.yaml"
+        assert_output "0"
+        grep -q "192.168.7.$ip/24" "$SILO/cloudinit-${USUARIO}-$n/cip-net.yaml"
+        ip=$((ip + 1))
+    done
+    # La base se construye de cero y su dominio no queda
+    [ -e "$SILO/gluster-base.qcow2" ]
+    ! dominio_existe "${USUARIO}-gluster-base"
+}
+
+@test "--examen-glusterfs: tras el reinicio en frío los deja apagados, con la instantánea estado_inicial" {
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "Estado       : apagados, cada uno con la instantánea estado_inicial (recién creado)"
+    assert_output --partial "for n in server1 server2 server3 server4; do virsh start ${USUARIO}-\$n; done"
+    assert_output --partial "for n in server1 server2 server3 server4; do virsh snapshot-revert ${USUARIO}-\$n estado_inicial; done"
+    refute_output --partial "AVISO"
+    refute_output --partial "OJO"
+    refute_output --partial "Para tenerla en todos"
+    # La instantánea la toma el script: no se invita a tomarla antes
+    assert_output --partial "✔ Medio de cloud-init expulsado de ${USUARIO}-server1."
+    refute_output --partial "ya puedes tomar instantáneas"
+    local n d ultimo_start instantanea
+    for n in server1 server2 server3 server4; do
+        d="$MOCK_STATE/dominios/${USUARIO}-$n"
+        assert_equal "$(cat "$d/estado")" "shut off"
+        # Tomada con la máquina apagada, y después del reinicio en frío
+        assert_equal "$(cat "$d/instantanea-estado_inicial")" "shut off"
+        ultimo_start="$(grep -n "^virsh start ${USUARIO}-$n\$" "$MOCK_STATE/log" | tail -1 | cut -d: -f1)"
+        instantanea="$(grep -n "^virsh snapshot-create-as ${USUARIO}-$n estado_inicial " "$MOCK_STATE/log" | cut -d: -f1)"
+        [ -n "$ultimo_start" ] && [ "$instantanea" -gt "$ultimo_start" ]
+        grep -q "^virsh snapshot-create-as ${USUARIO}-$n estado_inicial .* --atomic\$" "$MOCK_STATE/log"
+        # Sin la ISO de cloud-init en ninguna de las dos definiciones
+        run virsh domblklist "${USUARIO}-$n" --inactive
+        refute_output --partial "cloudinit.iso"
+    done
+    # Repetirla elimina también las instantáneas (undefine --snapshots-metadata)
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "dominio ${USUARIO}-server1 eliminado"
+    assert_equal "$(grep -c "snapshot-create-as" "$MOCK_STATE/log")" 8
+    # Y --eliminar se lleva los nodos con sus instantáneas y sus siete discos
+    run bash "$SCRIPT" --si --eliminar server1 server2 server3 server4 gluster-base </dev/null
+    assert_success
+    run find "$SILO" -name "server*" -o -name "gluster-base*"
+    assert_output ""
+}
+
+@test "--examen-glusterfs: server4 lleva además Podman; los demás nodos y la base, no" {
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "Podman       : instalado en server4"
+    local n u
+    for n in server1 server2 server3 server4 gluster-base; do
+        u="$SILO/cloudinit-${USUARIO}-$n/cip-user.yaml"
+        if [ "$n" = server4 ]; then
+            grep -qx "package_update: true" "$u"
+            grep -qx "  - podman" "$u"
+            # Y el resto del nodo, igual que los demás
+            grep -qx "manage_etc_hosts: false" "$u"
+            grep -q "device: /dev/vdd" "$u"
+        else
+            run grep -c "podman" "$u"
+            assert_output "0"
+        fi
+    done
+    # La orden larga no lo instala ni lo menciona
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster --discos-nodo 7 </dev/null
+    assert_success
+    refute_output --partial "odman"
+    run grep -c "podman" "$SILO/cloudinit-${USUARIO}-server4/cip-user.yaml"
+    assert_output "0"
+}
+
+@test "--examen-glusterfs y cloud-init falla en server4: no da Podman por instalado" {
+    MOCK_CI_RESULT_DE="${USUARIO}-server4:error" run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "cloud-init informa de errores"
+    refute_output --partial "Podman       : instalado"
+    assert_output --partial "Podman       : en server4, sin confirmar (no consta que cloud-init haya terminado"
+    assert_output --partial "compruébalo dentro con: podman --version"
+    assert_output --partial "hostname server4  OJO: cloud-init informó de errores, y la instantánea lo guarda así"
+    assert_output --partial "Para tenerlos todos bien, lo más seguro es repetir la orden"
+}
+
+@test "--examen-glusterfs y cloud-init falla en un nodo: lo marca con OJO y propone repetir la orden" {
+    MOCK_CI_RESULT_DE="${USUARIO}-server2:error" run bash "$SCRIPT" --ram 2048 --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "hostname server2  OJO: cloud-init informó de errores, y la instantánea lo guarda así"
+    refute_output --partial "hostname server1  OJO"
+    refute_output --partial "(recién creado)"
+    assert_output --partial "Estado       : apagados, cada uno con la instantánea estado_inicial; en 1 de ellos,"
+    assert_output --partial "               cloud-init informó de errores (mira su nota)"
+    assert_output --partial "Para tenerlos todos bien, lo más seguro es repetir la orden"
+    assert_output --partial "  $SCRIPT --ram 2048 --examen-glusterfs"
+    refute_output --partial "Para tenerla en todos"
+    assert_output --partial "Podman       : instalado en server4"
+    # La instantánea se toma igual y la orden de revertir sigue con los cuatro
+    assert_output --partial "for n in server1 server2 server3 server4; do virsh snapshot-revert"
+    [ -e "$MOCK_STATE/dominios/${USUARIO}-server2/instantanea-estado_inicial" ]
+}
+
+@test "--examen-glusterfs con --prefijo y --red: las órdenes del resumen, Podman y las instantáneas van con el prefijo" {
+    definir_red "otra-red" 192.168.9.1 255.255.255.0 192.168.9.100 192.168.9.200
+    run bash "$SCRIPT" --prefijo demo --red otra-red --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "Red          : otra-red"
+    assert_output --partial "Estado       : apagados, cada uno con la instantánea estado_inicial (recién creado)"
+    assert_output --partial "Podman       : instalado en server4"
+    assert_output --partial "for n in server1 server2 server3 server4; do virsh start demo-\$n; done"
+    assert_output --partial "for n in server1 server2 server3 server4; do virsh snapshot-revert demo-\$n estado_inicial; done"
+    refute_output --partial "${USUARIO}-server"
+    refute_output --partial "OJO"
+    local n
+    for n in server1 server2 server3 server4; do
+        assert_equal "$(cat "$MOCK_STATE/dominios/demo-$n/instantanea-estado_inicial")" "shut off"
+        [ -e "$SILO/demo-$n-vdh.qcow2" ]
+        grep -q "192.168.9.1[0-3]/24" "$SILO/cloudinit-demo-$n/cip-net.yaml"
+    done
+    # A demo-server4 (apt) tampoco se le da por terminado sin consultar cloud-init
+    export CI_PROVISION_WAIT_TIMEOUT=8
+    MOCK_EXEC_UNSUPPORTED_DE="demo-server4" run bash "$SCRIPT" --si --prefijo demo --red otra-red --examen-glusterfs </dev/null
+    assert_success
+    refute_output --partial "se da por terminado"
+    assert_output --partial "AVISO: no ha(n) terminado en 8s: demo-server4"
+    assert_output --partial "for n in server1 server2 server3; do virsh snapshot-revert demo-\$n estado_inicial; done"
+    assert_output --partial "  $SCRIPT --si --prefijo demo --red otra-red --examen-glusterfs"
+}
+
+@test "--examen-glusterfs interrumpido durante la entrega: dice que ha quedado a medias y que repita la orden" {
+    export CI_PROVISION_SHUTDOWN_TIMEOUT=60
+    local salida="$BATS_TEST_TMPDIR/salida" pid i rc=0
+    # server3 no se apaga en el apagado final: el script se queda esperándolo
+    MOCK_SHUTDOWN_NUNCA_DESDE="${USUARIO}-server3:2" bash "$SCRIPT" --examen-glusterfs </dev/null >"$salida" 2>&1 &
+    pid=$!
+    for i in $(seq 1 300); do
+        if grep -q "${USUARIO}-server2 apagada, con la instantánea" "$salida"; then break; fi
+        sleep 0.2
+    done
+    kill -TERM "$pid"
+    wait "$pid" || rc=$?
+    assert_equal "$rc" 130
+    run cat "$salida"
+    assert_output --partial "${USUARIO}-server2 apagada, con la instantánea"
+    assert_output --partial "Interrumpido por el usuario."
+    assert_output --partial "Lo creado se conserva: no se deshace nada."
+    assert_output --partial "OJO: la infraestructura ha quedado a medias: puede haber nodos encendidos y nodos"
+    assert_output --partial "       $SCRIPT --examen-glusterfs"
+    refute_output --partial "no se ha expulsado el medio de cloud-init"
+    refute_output --partial "Infraestructura GlusterFS creada"
+    # No se deshace nada: unos nodos tienen la instantánea y otros no
+    dominio_existe "${USUARIO}-server3"
+    [ -e "$MOCK_STATE/dominios/${USUARIO}-server1/instantanea-estado_inicial" ]
+    [ ! -e "$MOCK_STATE/dominios/${USUARIO}-server3/instantanea-estado_inicial" ]
+}
+
+@test "--examen-glusterfs y no se puede consultar cloud-init en server4: no lo da por terminado" {
+    # A una máquina suelta o a un nodo sin apt se les daría por terminados
+    # («responde tras... se da por terminado»); a server4 (apt), no
+    export CI_PROVISION_WAIT_TIMEOUT=8
+    MOCK_EXEC_UNSUPPORTED_DE="${USUARIO}-server4" run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "${USUARIO}-server1 operativa tras"
+    refute_output --partial "se da por terminado"
+    assert_output --partial "AVISO: no ha(n) terminado en 8s: ${USUARIO}-server4"
+    assert_output --partial "Podman       : en server4, sin confirmar"
+    assert_output --partial "OJO: encendida y sin la instantánea estado_inicial"
+    assert_output --partial "for n in server1 server2 server3; do virsh snapshot-revert"
+    # Sin reinicio en frío ni instantánea: sigue encendido
+    run grep -c "^virsh shutdown ${USUARIO}-server4" "$MOCK_STATE/log"
+    assert_output "0"
+    [ ! -e "$MOCK_STATE/dominios/${USUARIO}-server4/instantanea-estado_inicial" ]
+    [ -e "$MOCK_STATE/dominios/${USUARIO}-server1/instantanea-estado_inicial" ]
+    # Con la orden larga, a server4 sí se le da por terminado, como siempre
+    MOCK_EXEC_UNSUPPORTED_DE="${USUARIO}-server4" run bash "$SCRIPT" --si --limpiar --gluster-cluster --discos-nodo 7 </dev/null
+    assert_success
+    assert_output --partial "se da por terminado"
+}
+
+@test "--examen-glusterfs y un nodo no se apaga al final: sigue con los demás y dice cómo tomar la instantánea" {
+    export CI_PROVISION_SHUTDOWN_TIMEOUT=2
+    # server3 se apaga en el reinicio en frío, pero no en el apagado final
+    MOCK_SHUTDOWN_NUNCA_DESDE="${USUARIO}-server3:2" run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "AVISO: ${USUARIO}-server3 no se ha apagado en 2s: sigue encendida y sin la instantánea."
+    assert_output --partial "virsh snapshot-create-as ${USUARIO}-server3 estado_inicial --atomic"
+    assert_output --partial "hostname server3  OJO: encendida y sin la instantánea estado_inicial"
+    assert_output --partial "Estado       : 3 de los 4 nodos, apagados y con la instantánea estado_inicial; los"
+    # La orden de revertir, solo con los que la tienen; y cómo tenerla en todos
+    assert_output --partial "for n in server1 server2 server4; do virsh snapshot-revert"
+    assert_output --partial "Para tenerla en todos, lo más seguro es repetir la orden"
+    assert_output --partial "  $SCRIPT --examen-glusterfs"
+    [ ! -e "$MOCK_STATE/dominios/${USUARIO}-server3/instantanea-estado_inicial" ]
+    [ -e "$MOCK_STATE/dominios/${USUARIO}-server4/instantanea-estado_inicial" ]
+}
+
+@test "--examen-glusterfs y un nodo no se apaga en el reinicio en frío: encendido, sin instantánea y fuera de la orden de revertir" {
+    export CI_PROVISION_SHUTDOWN_TIMEOUT=2
+    MOCK_SHUTDOWN_NUNCA_DESDE="${USUARIO}-server3:1" run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "OJO: encendida y sin la instantánea estado_inicial"
+    assert_output --partial "for n in server1 server2 server4; do virsh snapshot-revert"
+    assert_equal "$(grep -c "snapshot-create-as ${USUARIO}-server3 " "$MOCK_STATE/log")" 0
+    assert_equal "$(cat "$MOCK_STATE/dominios/${USUARIO}-server3/estado")" "running"
+    # Ni se intenta apagarlo otra vez para la instantánea: no pasó el reinicio en frío
+    assert_equal "$(grep -c "^virsh shutdown ${USUARIO}-server3\$" "$MOCK_STATE/log")" 1
+    refute_output --partial "${USUARIO}-server3 no se ha apagado en 2s"
+}
+
+@test "--examen-glusterfs y los nodos no vuelven a responder tras el reinicio en frío: sin instantánea, y lo dice" {
+    export CI_PROVISION_WAIT_TIMEOUT=4
+    MOCK_SE_APAGA_AL_ARRANCAR=1 run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "AVISO: no han vuelto a responder en 4s"
+    assert_output --partial "Estado       : ningún nodo tiene la instantánea estado_inicial (mira la nota de cada uno)"
+    assert_output --partial "OJO: apagada y sin la instantánea estado_inicial"
+    assert_output --partial "Para tenerla en todos, lo más seguro es repetir la orden"
+    assert_output --partial "  $SCRIPT --si --examen-glusterfs"
+    refute_output --partial "snapshot-revert"
+    run grep -c "snapshot-create-as" "$MOCK_STATE/log"
+    assert_output "0"
+}
+
+@test "--examen-glusterfs con la ISO de cloud-init en la definición persistente: la quita antes, o no toma la instantánea" {
+    # Si se expulsa, instantánea
+    MOCK_ISO_PERSISTENTE=1 run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "Estado       : apagados, cada uno con la instantánea estado_inicial (recién creado)"
+    # También si no sale al terminar cloud-init, pero sí al volver a intentarlo, ya apagada
+    MOCK_ISO_PERSISTENTE=1 MOCK_EJECT_CONFIG_FALLA_PRIMERA=1 run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "AVISO: no se ha podido expulsar el medio de cloud-init de ${USUARIO}-server1"
+    assert_output --partial "Estado       : apagados, cada uno con la instantánea estado_inicial (recién creado)"
+    run virsh domblklist "${USUARIO}-server1" --inactive
+    refute_output --partial "cloudinit.iso"
+    # Si no, ninguna: al revertirla fallaría
+    MOCK_ISO_PERSISTENTE=1 MOCK_EJECT_NUNCA=1 run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "pero no se toma su instantánea: sigue enganchada la"
+    assert_output --partial "virsh change-media ${USUARIO}-server1 sda --eject --config"
+    assert_output --partial "OJO: apagada, pero sin la instantánea estado_inicial"
+    assert_output --partial "Estado       : ningún nodo tiene la instantánea estado_inicial"
+    [ ! -e "$MOCK_STATE/dominios/${USUARIO}-server1/instantanea-estado_inicial" ]
+}
+
+@test "--examen-glusterfs y falla la instantánea: avisa, quedan apagados y no da la orden de revertir" {
+    MOCK_SNAPSHOT_FALLA=1 run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "está apagada, pero no se ha podido tomar su instantánea:"
+    assert_output --partial "snapshot-create-as ha fallado (simulado)"
+    assert_output --partial "OJO: apagada, pero sin la instantánea estado_inicial"
+    assert_output --partial "Estado       : ningún nodo tiene la instantánea estado_inicial"
+    assert_output --partial "do virsh start ${USUARIO}-"
+    refute_output --partial "snapshot-revert"
+    assert_equal "$(cat "$MOCK_STATE/dominios/${USUARIO}-server1/estado")" "shut off"
+}
+
+@test "--examen-glusterfs crea lo mismo que --limpiar --gluster-cluster --discos-nodo 7, salvo Podman en server4" {
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    huella > "$BATS_TEST_TMPDIR/corta"
+    rm "$MOCK_STATE/log"
+    # La larga, además, sustituye a lo que ha creado la corta
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster --discos-nodo 7 </dev/null
+    assert_success
+    assert_output --partial "--limpiar: se van a eliminar estos elementos (y solo estos):"
+    refute_output --partial "se pierde todo"
+    refute_output --partial "--examen-glusterfs"
+    huella > "$BATS_TEST_TMPDIR/larga"
+    # La larga no cambia: encendidos y sin instantánea
+    refute_output --partial "estado_inicial"
+    assert_output --partial "reiniciada: ya puedes reiniciarla desde dentro y tomar instantáneas."
+    assert_output --partial "Infraestructura GlusterFS creada (boletín 2, epígrafe 2.4)"
+    run grep -c "snapshot-create-as" "$MOCK_STATE/log"
+    assert_output "0"
+    assert_equal "$(cat "$MOCK_STATE/dominios/${USUARIO}-server1/estado")" "running"
+    [ -s "$BATS_TEST_TMPDIR/corta" ]
+    # Lo único distinto: Podman en server4
+    run bash -c "diff '$BATS_TEST_TMPDIR/corta' '$BATS_TEST_TMPDIR/larga' | grep '^[<>]'"
+    assert_output "$(printf '< package_update: true\n< packages:\n<   - podman\n> package_update: false')"
+}
+
+@test "--examen-glusterfs con un clúster anterior: pregunta, avisa y lo rehace" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    # Sin terminal ni --si no elimina nada
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_failure 23
+    dominio_existe "${USUARIO}-server1"
+    [ ! -e "$SILO/server1-vde.qcow2" ]
+    # Si dice que no, todo sigue igual
+    run con_terminal "¿Eliminar estos elementos?" n bash "$SCRIPT" --examen-glusterfs
+    assert_success
+    assert_output --partial "No se ha creado nada: tus máquinas siguen como estaban."
+    refute_output --partial "Usa otro nombre"
+    dominio_existe "${USUARIO}-server4"
+    [ ! -e "$SILO/server1-vde.qcow2" ]
+    # Si dice que sí, se rehace
+    run con_terminal "¿Eliminar estos elementos?" s bash "$SCRIPT" --examen-glusterfs
+    assert_success
+    assert_output --partial "--examen-glusterfs: se van a eliminar estos elementos (y solo estos):"
+    assert_output --partial "OJO: se pierde todo lo que hayas hecho en esas máquinas"
+    assert_output --partial "disco $SILO/gluster-base.qcow2 eliminado"
+    [ -e "$SILO/server1-vde.qcow2" ]
+}
+
+@test "--examen-glusterfs no toca las demás máquinas ni los demás discos del silo" {
+    run bash "$SCRIPT" --extra-disks otra
+    assert_success
+    qemu-img create -q -f qcow2 "$SILO/suelto.qcow2" 1G
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    refute_output --partial "se van a eliminar"
+    dominio_existe "${USUARIO}-otra"
+    assert_equal "$(cat "$MOCK_STATE/dominios/${USUARIO}-otra/estado")" "running"
+    [ -e "$SILO/otra.qcow2" ] && [ -e "$SILO/otra-vdg.qcow2" ] && [ -e "$SILO/suelto.qcow2" ]
+    [ ! -e "$MOCK_STATE/dominios/${USUARIO}-otra/instantanea-estado_inicial" ]
+    # Y al repetirla, la lista de lo que elimina solo tiene lo suyo
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    refute_output --partial "dominio  ${USUARIO}-otra"
+    refute_output --partial "otra.qcow2"
+    refute_output --partial "suelto.qcow2"
+    dominio_existe "${USUARIO}-otra"
+    [ -e "$SILO/suelto.qcow2" ]
+}
+
+@test "--dry-run --examen-glusterfs: no toca nada y enseña el plan" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    run bash "$SCRIPT" --dry-run --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "--examen-glusterfs: se van a eliminar"
+    assert_output --partial "(--dry-run: no se elimina nada)"
+    assert_output --partial "Fase 2: 4 nodos, cada uno con 7 discos extra de 40G"
+    assert_output --partial "server1-vdh.qcow2"
+    assert_output --partial "Después se apagarían y se tomaría de cada uno la instantánea estado_inicial"
+    assert_output --partial "server4, además, instala Podman al crearse (apt install podman)."
+    dominio_existe "${USUARIO}-server1"
+    [ ! -e "$SILO/server1-vde.qcow2" ]
+    run grep -c "snapshot-create-as" "$MOCK_STATE/log"
+    assert_output "0"
+    # --limpiar sobra, pero se acepta
+    run bash "$SCRIPT" --dry-run --limpiar --examen-glusterfs </dev/null
+    assert_success
+    # La orden larga no habla de Podman ni de instantáneas
+    run bash "$SCRIPT" --dry-run --limpiar --gluster-cluster --discos-nodo 7 </dev/null
+    assert_success
+    refute_output --partial "odman"
+    refute_output --partial "estado_inicial"
+    # Y la ayuda la describe
+    run bash "$SCRIPT" --help
+    assert_output --partial "[opciones] --examen-glusterfs"
+    assert_output --partial "deja apagados y con la instantánea estado_inicial"
+}
+
+@test "--examen-glusterfs con nodos a mano de otros discos: dice cómo eliminarlos, y así funciona" {
+    qemu-img create -q -f qcow2 "$SILO/gluster-base.qcow2" 40G
+    qemu-img create -q -f qcow2 -F qcow2 -b "$SILO/gluster-base.qcow2" "$SILO/nodo-uno.qcow2"
+    definir_dominio "${USUARIO}-server1" "shut off" "$SILO/nodo-uno.qcow2"
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 21
+    assert_output --partial "gluster-base.qcow2: es la imagen base de nodo-uno.qcow2, que se conserva"
+    assert_output --partial "$SCRIPT --eliminar MAQUINA [MAQUINA...]"
+    assert_output --partial "avisa a tu profesor"
+    refute_output --partial "Elige otro nombre"
+    dominio_existe "${USUARIO}-server1"
+    [ -e "$SILO/nodo-uno.qcow2" ]
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+}
+
+@test "--examen-glusterfs con el DHCP en las .10 a .13: propone la orden con --ip-inicial, y vale" {
+    quitar_red "${USUARIO}-red"
+    definir_red "${USUARIO}-red" 192.168.7.1 255.255.255.0 192.168.7.2 192.168.7.99
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_failure 42
+    assert_output --partial "$SCRIPT --examen-glusterfs --ip-inicial 100"
+    run bash "$SCRIPT" --dry-run --examen-glusterfs --ip-inicial 100 </dev/null
+    assert_success
+    assert_output --partial "${USUARIO}-server1  →  192.168.7.100"
+    # Con --prefijo y --red, la orden que propone los conserva
+    definir_red "otra-red" 192.168.9.1 255.255.255.0 192.168.9.2 192.168.9.99
+    run bash "$SCRIPT" --prefijo demo --red otra-red --examen-glusterfs </dev/null
+    assert_failure 42
+    assert_output --partial "$SCRIPT --prefijo demo --red otra-red --examen-glusterfs --ip-inicial 100"
+    # Y las demás opciones que cambian lo que se crea
+    run bash "$SCRIPT" --si --no-virt-viewer --vcpus 2 --no-root --ram 2048 --examen-glusterfs </dev/null
+    assert_failure 42
+    assert_output --partial "$SCRIPT --ram 2048 --vcpus 2 --no-root --no-virt-viewer --examen-glusterfs --ip-inicial 100"
+}
+
+@test "--examen-glusterfs y un nodo a mano encendido en su IP: dice cómo eliminarlo, no otra IP" {
+    echo "192.168.7.11" > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 42
+    assert_output --partial "Algo responde ya en la IP '192.168.7.11', que es la de '${USUARIO}-server2'"
+    assert_output --partial "$SCRIPT --eliminar MAQUINA [MAQUINA...]"
+    refute_output --partial "--ip-inicial"
+    # Con --prefijo, las órdenes que propone lo llevan
+    run bash "$SCRIPT" --si --prefijo demo --examen-glusterfs </dev/null
+    assert_failure 42
+    assert_output --partial "que es la de 'demo-server2'"
+    assert_output --partial "  $SCRIPT --prefijo demo --listar"
+    assert_output --partial "  $SCRIPT --prefijo demo --eliminar MAQUINA [MAQUINA...]"
+    # Con la orden larga, como siempre
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster --discos-nodo 7 </dev/null
+    assert_failure 42
+    assert_output --partial "--gluster-cluster --ip-inicial"
+}
+
+@test "--examen-glusterfs y otra máquina hecha con el script en una de sus IPs: dice cómo eliminarla, no otra IP" {
+    run bash "$SCRIPT" --no-wait otra 192.168.7.12 </dev/null
+    assert_success
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 42
+    assert_output --partial "La IP '192.168.7.12', que es la de '${USUARIO}-server3', ya la tiene asignada tu máquina '${USUARIO}-otra'."
+    assert_output --partial "Elimina antes esa máquina y repite la orden:"
+    assert_output --partial "  $SCRIPT --eliminar otra"
+    refute_output --partial "Elige otra IP"
+    refute_output --partial "IPs libres"
+    refute_output --partial "--ip-inicial"
+    # No ha eliminado ni creado nada
+    dominio_existe "${USUARIO}-otra"
+    [ ! -e "$SILO/gluster-base.qcow2" ]
+    # Con la orden larga, como siempre
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster --discos-nodo 7 </dev/null
+    assert_failure 42
+    assert_output --partial "Elige otra IP, o elimina antes esa máquina: $SCRIPT --eliminar otra"
+    # Eliminada, la opción funciona
+    run bash "$SCRIPT" --si --eliminar otra </dev/null
+    assert_success
+    run bash "$SCRIPT" --dry-run --examen-glusterfs </dev/null
+    assert_success
+}
+
+@test "--examen-glusterfs y una server1 con los discos fuera del silo: no la toca ni propone otro nombre" {
+    qemu-img create -q -f qcow2 "$BATS_TEST_TMPDIR/fuera.qcow2" 1G
+    definir_dominio "${USUARIO}-server1" "shut off" "$BATS_TEST_TMPDIR/fuera.qcow2"
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 21
+    assert_output --partial "avisa a tu profesor"
+    refute_output --partial "Elige otro nombre"
+    dominio_existe "${USUARIO}-server1"
+    [ -e "$BATS_TEST_TMPDIR/fuera.qcow2" ]
+}
+
+@test "--examen-glusterfs con copias de otro prefijo: el remedio lo dice, y funciona" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    run bash "$SCRIPT" --prefijo demo --ip-inicial 30 --gluster-cluster --base gluster-base.qcow2
+    assert_success
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 21
+    assert_output --partial "cámbialo en esas dos órdenes"
+    dominio_existe "demo-server1"
+    dominio_existe "${USUARIO}-server1"
+    [ -e "$SILO/gluster-base.qcow2" ]
+    run bash "$SCRIPT" --si --prefijo demo --eliminar server1 server2 server3 server4 </dev/null
+    assert_success
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    # Y con el prefijo en la orden, también en lo que propone
+    qemu-img create -q -f qcow2 "$SILO/demo-gluster-base.qcow2" 40G
+    qemu-img create -q -f qcow2 -F qcow2 -b "$SILO/demo-gluster-base.qcow2" "$SILO/suelto.qcow2"
+    run bash "$SCRIPT" --si --prefijo demo --ip-inicial 30 --examen-glusterfs </dev/null
+    assert_failure 21
+    assert_output --partial "$SCRIPT --prefijo demo --eliminar MAQUINA"
+}
+
+@test "--examen-glusterfs y falla un nodo: dice que lo anterior ya se eliminó y que repita la orden" {
+    # Sin nada anterior, el mensaje de siempre
+    MOCK_VIRT_INSTALL_FALLA_EN=3 run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_failure
+    assert_output --partial "al repetir la orden se elimina y se vuelve a construir"
+    refute_output --partial "--base"
+    assert_output --partial "(nada que existiera antes de ejecutar el script se ha tocado)"
+    run dominio_existe "${USUARIO}-server1"
+    assert_failure
+    # Con la base de antes, ya no es verdad
+    rm "$MOCK_STATE/virt_install_n"
+    MOCK_VIRT_INSTALL_FALLA_EN=3 run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure
+    assert_output --partial "disco $SILO/gluster-base.qcow2 eliminado"
+    refute_output --partial "OJO: se pierde"
+    assert_output --partial "lo que existía antes se eliminó al empezar"
+    refute_output --partial "nada que existiera antes"
+    # Con la orden larga, el rollback de siempre
+    rm "$MOCK_STATE/virt_install_n"
+    MOCK_VIRT_INSTALL_FALLA_EN=3 run bash "$SCRIPT" --si --limpiar --gluster-cluster --discos-nodo 7 </dev/null
+    assert_failure
+    assert_output --partial "puedes reutilizarla con --base gluster-base.qcow2"
+    assert_output --partial "(nada que existiera antes de ejecutar el script se ha tocado)"
+}
+
+@test "--examen-glusterfs y falla cloud-init en la base: error 71, y repetir la misma orden la rehace" {
+    MOCK_CI_RESULT=error run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_failure 71
+    assert_output --partial "Cuando termines, repite el comando, o elimínala tú:"
+    refute_output --partial "--limpiar"
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+}
+
+@test "--examen-glusterfs no se combina con las opciones que cambiarían el punto de partida" {
+    run bash "$SCRIPT" server1
+    assert_success
+    run bash "$SCRIPT" --si --examen-glusterfs --eliminar server1 </dev/null
+    assert_failure 10
+    assert_output --partial "--examen-glusterfs no se combina con --eliminar."
+    dominio_existe "${USUARIO}-server1"
+    run bash "$SCRIPT" --dry-run --examen-glusterfs --base gluster-base.qcow2 --imagen debian12 --no-wait </dev/null
+    assert_failure 10
+    assert_output --partial "--examen-glusterfs no se combina con --base, --imagen, --no-wait."
+    local o
+    for o in "--gluster-cluster" "--discos-nodo 3" "--glusterfs" "--extra-disks" "--disco x.qcow2" "--tam 20G" \
+             "--ssh-pass secreta" "--ssh-pass -" "--listar" "--eliminar-todo" "--menu"; do
+        # shellcheck disable=SC2086
+        run bash "$SCRIPT" --dry-run --examen-glusterfs $o </dev/null
+        assert_failure 10
+        assert_output --partial "--examen-glusterfs no se combina con ${o%% *}."
+    done
+    run bash "$SCRIPT" --dry-run --examen-glusterfs server1 </dev/null
+    assert_failure 10
+    assert_output --partial "Con --examen-glusterfs no se indica MAQUINA ni IP (sobra: 'server1')"
+    # Las que sí admite
+    run bash "$SCRIPT" --dry-run --si --prefijo demo --ip-inicial 40 --ram 2048 --vcpus 2 --no-root --no-virt-viewer --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "demo-server4  →  192.168.7.43"
+    assert_output --partial "2048 MB y 2 vCPU por máquina"
+}
