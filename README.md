@@ -463,9 +463,9 @@ asistente.
 | `/etc/hosts` | Con los cuatro nombres (`server1`..`server4`) y sus IP |
 | Acceso | `ssh administrador@IP` con tu clave pública (`sudo` sin contraseña); por consola, `root` con contraseña `s1st3mas`. Ver [accesos](#accesos) |
 
-Tarda algo más que la infraestructura del boletín 2, porque instala Podman y, al
-final, apaga los nodos y toma las instantáneas. Al terminar enseña un resumen con
-todo esto y con las órdenes de abajo.
+Tarda unos cinco minutos: algo más que la infraestructura del boletín 2, porque
+instala Podman y, al final, apaga los nodos y toma las instantáneas. Al terminar
+enseña un resumen con todo esto y con las órdenes de abajo.
 
 Para **arrancarlos** (en lugar de `usuario`, tu usuario, o tu `--prefijo` si
 usaste uno):
