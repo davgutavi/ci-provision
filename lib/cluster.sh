@@ -225,12 +225,22 @@ anotar_sin_instantanea() {   # DOMINIO...
     done
 }
 
+# ¿Tiene la instantánea un nodo en el que cloud-init informó de errores? La
+# instantánea guarda el nodo tal como quedó: revertirla no lo arregla.
+instantanea_con_errores() {   # DOMINIO
+    en_lista "$1" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"} && [[ "${ESTADO_CI[$1]:-}" == "error" ]]
+}
+
 # Lo que se dice de un nodo en el resumen: nada si todo ha ido bien
 nota_nodo() {   # DOMINIO
-    if ! $EXAMEN || en_lista "$1" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
+    if ! $EXAMEN; then
         return 0
     fi
-    printf '  OJO: %s' "${NOTA_ENTREGA[$1]:-sin la instantánea ${INSTANTANEA_INICIAL}}"
+    if instantanea_con_errores "$1"; then
+        printf '  OJO: %s' "cloud-init informó de errores, y la instantánea lo guarda así"
+    elif ! en_lista "$1" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
+        printf '  OJO: %s' "${NOTA_ENTREGA[$1]:-sin la instantánea ${INSTANTANEA_INICIAL}}"
+    fi
 }
 
 # La línea del resumen sobre Podman. Solo se da por instalado si consta que
@@ -242,21 +252,27 @@ linea_podman() {
         echo "Podman       : instalado en ${NODO_PODMAN}"
     else
         echo "Podman       : en ${NODO_PODMAN}, sin confirmar (no consta que cloud-init haya terminado"
-        echo "               bien en él); compruébalo dentro con: ${PAQUETE_PODMAN} --version"
+        echo "               bien en él); compruébalo dentro con: podman --version"
     fi
 }
 
 # Cómo quedan los nodos, cómo arrancarlos y cómo volver a dejarlos como recién
 # creados
 resumen_entrega_examen() {
-    local host
+    local host errores=0
     local -a con=()
     for host in "${CLUSTER_NODOS[@]}"; do
         if en_lista "${PREFIJO_DOMINIO}-${host}" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
             con+=( "$host" )
         fi
+        if instantanea_con_errores "${PREFIJO_DOMINIO}-${host}"; then
+            errores=$(( errores + 1 ))
+        fi
     done
-    if (( ${#con[@]} == ${#CLUSTER_NODOS[@]} )); then
+    if (( ${#con[@]} == ${#CLUSTER_NODOS[@]} && errores > 0 )); then
+        echo "Estado       : apagados, cada uno con la instantánea ${INSTANTANEA_INICIAL}; en ${errores} de ellos,"
+        echo "               cloud-init informó de errores (mira su nota)"
+    elif (( ${#con[@]} == ${#CLUSTER_NODOS[@]} )); then
         echo "Estado       : apagados, cada uno con la instantánea ${INSTANTANEA_INICIAL} (recién creado)"
     elif (( ${#con[@]} > 0 )); then
         echo "Estado       : ${#con[@]} de los ${#CLUSTER_NODOS[@]} nodos, apagados y con la instantánea ${INSTANTANEA_INICIAL}; los"
@@ -277,6 +293,11 @@ resumen_entrega_examen() {
     if (( ${#con[@]} < ${#CLUSTER_NODOS[@]} )); then
         echo
         echo "Para tenerla en todos, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
+        echo "y los vuelve a crear):"
+        echo "  $ORDEN_EJECUTADA"
+    elif (( errores > 0 )); then
+        echo
+        echo "Para tenerlos todos bien, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
         echo "y los vuelve a crear):"
         echo "  $ORDEN_EJECUTADA"
     fi

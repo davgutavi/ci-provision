@@ -107,7 +107,7 @@ RAM_MB_MINIMO=512
 WAIT_TIMEOUT="${CI_PROVISION_WAIT_TIMEOUT:-300}"          # máximo antes de rendirse
 POLL_SECS="${CI_PROVISION_POLL_SECS:-3}"                  # cada cuánto se consulta
 GRACE_SECS="${CI_PROVISION_GRACE_SECS:-5}"                # margen si no se puede consultar cloud-init
-SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio de la base del clúster
+SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio (la base del clúster, el reinicio en frío y la entrega de --examen-glusterfs)
 
 ########################################
 # Opciones (valores por defecto)
@@ -173,7 +173,7 @@ DOMINIOS_CREADOS=()
 DISCOS_CREADOS=()
 DIRS_CREADOS=()          # directorios cloud-init nuevos de esta ejecución
 BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aunque falle lo siguiente
-ELIMINADO_ANTES=false     # true si --examen-glusterfs ha eliminado al empezar lo que ya existía
+ELIMINADO_ANTES=false     # true si se ha eliminado al empezar lo que ya existía (--limpiar, --examen-glusterfs)
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
 SALIDA_CONTROLADA=false   # true si se sale por un error propio (validaciones)
 INTERRUMPIDO=false        # true si el usuario pulsa Ctrl-C
@@ -275,7 +275,13 @@ al_salir() {
     if $CREACION_COMPLETA; then
         echo "Lo creado se conserva: no se deshace nada. Comprueba su estado con:" >&2
         echo "  virsh list --all" >&2
-        if $INTERRUMPIDO; then
+        if $EXAMEN; then
+            # Puede haberse cortado en la espera, en el reinicio en frío o con
+            # la mitad de las instantáneas tomadas: lo seguro es rehacerla
+            echo "OJO: la infraestructura ha quedado a medias: puede haber nodos encendidos y nodos" >&2
+            echo "     sin la instantánea ${INSTANTANEA_INICIAL}. Repite la orden, que los elimina y los vuelve a crear:" >&2
+            echo "       $ORDEN_EJECUTADA" >&2
+        elif $INTERRUMPIDO; then
             echo "OJO: no se ha expulsado el medio de cloud-init y la máquina se apagará en su primer" >&2
             echo "     reinicio. Cuando termine de configurarse, apágala y arráncala desde fuera" >&2
             echo "     (virsh shutdown NOMBRE; virsh start NOMBRE) antes de tomar instantáneas." >&2
@@ -360,8 +366,9 @@ Opciones:
                        crear, los elimina antes (solo esos; nada más), previa
                        confirmación
   --si                 Da por contestadas que sí las confirmaciones de --limpiar,
-                       $OPCION_EXAMEN, --eliminar y --eliminar-todo. Sin terminal (p.ej. desde otro
-                       script) son obligatorias: sin --si no se elimina nada.
+                       $OPCION_EXAMEN, --eliminar y --eliminar-todo. Sin terminal
+                       (p.ej. desde otro script) son obligatorias: sin --si no se
+                       elimina nada.
   --red NOMBRE         Red virtual a usar (por defecto se busca ${USUARIO}-red)
   --prefijo PREFIJO    Sustituye a tu usuario en los nombres: dominio PREFIJO-MAQUINA
                        y, en ese caso, también los discos (PREFIJO-MAQUINA.qcow2)
@@ -391,9 +398,10 @@ Ver y eliminar lo que ya tienes:
   --eliminar-todo      Elimina todas tus máquinas (las ${USUARIO}-*) con sus discos y
                        ofrece borrar los discos del silo que queden sin máquina.
   --version            Muestra la versión del script
-  --menu               Asistente con menús para hacer todo lo anterior sin tener que
-                       recordar las opciones. Es lo que se abre al ejecutar el script
-                       sin argumentos desde una terminal.
+  --menu               Asistente con menús para hacer todo lo anterior (salvo
+                       $OPCION_EXAMEN) sin tener que recordar las opciones. Es lo
+                       que se abre al ejecutar el script sin argumentos desde una
+                       terminal.
 
 En todas las máquinas:
   - Usuario 'administrador' con tu clave pública ($PUBKEY_PATH) y
@@ -575,10 +583,14 @@ Las IPs van de la .${CLUSTER_IP_INICIAL} en adelante (cámbialo con --ip-inicial
     DISCOS_NODO_OPT="${#UNIDADES_POSIBLES_NODO[@]}"
 }
 
-# La opción, con el prefijo y la red que se usaron: como elimina sin escribir
-# --limpiar, sin el prefijo iría contra las otras máquinas del alumno
+# La opción, con lo que se indicó al lanzarla y cambia lo que se crea. Como
+# elimina sin escribir --limpiar, sin el prefijo iría contra las otras máquinas
+# del alumno. No lleva --ip-inicial: lo añade quien propone otra.
 orden_examen() {
-    printf '%s' "$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }${RED_OPT:+--red $RED_OPT }$OPCION_EXAMEN"
+    printf '%s' "$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }${RED_OPT:+--red $RED_OPT }${RAM_OPT:+--ram $RAM_OPT }${VCPUS_OPT:+--vcpus $VCPUS_OPT }"
+    if $NO_ROOT; then printf '%s' "--no-root "; fi
+    if $NO_GRAFICOS; then printf '%s' "--no-virt-viewer "; fi
+    printf '%s' "$OPCION_EXAMEN"
 }
 
 # Modos: --gluster-cluster, --listar, --eliminar, --eliminar-todo, --menu

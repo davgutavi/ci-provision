@@ -324,7 +324,8 @@ reiniciar_en_frio() {   # DOMINIO...
 # instantánea es interna a sus discos qcow2 y guarda la definición persistente
 # (on_reboot=restart): al revertirla, la máquina queda como recién creada y
 # apagada. Se dejan apagadas. Si la definición persistente aún tiene la ISO de
-# cloud-init, no se toma: al revertirla fallaría (apartado B.6 del manual).
+# cloud-init, se intenta quitar otra vez; si sigue ahí, la instantánea no se
+# toma: al revertirla fallaría (apartado B.6 del manual).
 #
 # Deja en CON_INSTANTANEA las que la tienen y, en NOTA_ENTREGA, cómo ha
 # quedado cada una de las demás. Un fallo en una no detiene a las otras.

@@ -14,8 +14,8 @@ lib/validations.sh   Entorno, elección de la red, validación de IPs, imagen de
 lib/limpieza.sh      Conflictos con lo que ya existe y --limpiar
 lib/cloudinit.sh     Ficheros cloud-init y expulsión del medio
 lib/discos.sh        Creación de discos
-lib/espera.sh        Espera a que cloud-init termine
-lib/cluster.sh       Imagen base GlusterFS y --gluster-cluster
+lib/espera.sh        Espera a cloud-init, reinicio en frío e instantánea estado_inicial
+lib/cluster.sh       Imagen base GlusterFS, --gluster-cluster y --examen-glusterfs
 lib/gestion.sh       --listar, --eliminar y --eliminar-todo
 lib/asistente.sh     Asistente con menús (--menu), sobre whiptail
 ```
@@ -148,8 +148,10 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   revertir. Con `$EXAMEN` en falso, la salida y lo creado no cambian, y un test
   lo comprueba comparando con la orden larga.
 - La instantánea de `--examen-glusterfs` se toma con la máquina apagada y sin
-  la ISO de cloud-init en la definición persistente: en caliente guardaría
-  `on_reboot=destroy`, y con la ISO fallaría al revertirla.
+  la ISO de cloud-init en la definición persistente: apagada, es interna a los
+  discos y, al revertirla, el nodo queda apagado y como recién creado; con la
+  ISO fallaría al revertirla. Un nodo en el que cloud-init informó de errores
+  la recibe igual, y el resumen lo marca.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
 - Con `--cloud-init`, virt-install arranca la máquina con una definición "de

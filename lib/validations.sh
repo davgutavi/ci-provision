@@ -443,6 +443,12 @@ comprobar_ip_en_uso() {   # IP DOMINIO_QUE_LA_RECIBIRÁ
             else
                 orden="$0 --prefijo ${dom%%-*} --eliminar ${dom#*-}"
             fi
+            if $EXAMEN; then
+                # Las IPs de la infraestructura son fijas: no se propone otra
+                error 42 "La IP '$ip', que es la de '$vm', ya la tiene asignada tu máquina '$dom'.
+Dos máquinas con la misma IP no se pueden comunicar. Elimina antes esa máquina y repite la orden:
+  $orden"
+            fi
             error 42 "La IP '$ip' ya la tiene asignada tu máquina '$dom'. Dos máquinas con la misma IP no se pueden comunicar.
 Elige otra IP, o elimina antes esa máquina: $orden
 IPs libres para asignación fija:

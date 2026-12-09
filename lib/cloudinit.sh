@@ -45,7 +45,10 @@ eject_cloudinit_media() {
     virsh change-media "$vm" "$unidad" --eject --config >/dev/null 2>&1 || true
 
     # Lo que decide es el estado final, no el código de salida de los intentos.
-    if [[ -z "$(cloudinit_unidad "$vm")" ]]; then
+    if [[ -z "$(cloudinit_unidad "$vm")" ]] && $EXAMEN; then
+        # La instantánea la toma el script al final, con la máquina apagada
+        echo "✔ Medio de cloud-init expulsado de $vm."
+    elif [[ -z "$(cloudinit_unidad "$vm")" ]]; then
         echo "✔ Medio de cloud-init expulsado de $vm: ya puedes tomar instantáneas."
     else
         echo "AVISO: no se ha podido expulsar el medio de cloud-init de $vm (unidad ${unidad})." >&2

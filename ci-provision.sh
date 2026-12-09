@@ -446,6 +446,12 @@ comprobar_ip_en_uso() {   # IP DOMINIO_QUE_LA_RECIBIRÁ
             else
                 orden="$0 --prefijo ${dom%%-*} --eliminar ${dom#*-}"
             fi
+            if $EXAMEN; then
+                # Las IPs de la infraestructura son fijas: no se propone otra
+                error 42 "La IP '$ip', que es la de '$vm', ya la tiene asignada tu máquina '$dom'.
+Dos máquinas con la misma IP no se pueden comunicar. Elimina antes esa máquina y repite la orden:
+  $orden"
+            fi
             error 42 "La IP '$ip' ya la tiene asignada tu máquina '$dom'. Dos máquinas con la misma IP no se pueden comunicar.
 Elige otra IP, o elimina antes esa máquina: $orden
 IPs libres para asignación fija:
@@ -1284,7 +1290,10 @@ eject_cloudinit_media() {
     virsh change-media "$vm" "$unidad" --eject --config >/dev/null 2>&1 || true
 
     # Lo que decide es el estado final, no el código de salida de los intentos.
-    if [[ -z "$(cloudinit_unidad "$vm")" ]]; then
+    if [[ -z "$(cloudinit_unidad "$vm")" ]] && $EXAMEN; then
+        # La instantánea la toma el script al final, con la máquina apagada
+        echo "✔ Medio de cloud-init expulsado de $vm."
+    elif [[ -z "$(cloudinit_unidad "$vm")" ]]; then
         echo "✔ Medio de cloud-init expulsado de $vm: ya puedes tomar instantáneas."
     else
         echo "AVISO: no se ha podido expulsar el medio de cloud-init de $vm (unidad ${unidad})." >&2
@@ -1952,7 +1961,8 @@ reiniciar_en_frio() {   # DOMINIO...
 # instantánea es interna a sus discos qcow2 y guarda la definición persistente
 # (on_reboot=restart): al revertirla, la máquina queda como recién creada y
 # apagada. Se dejan apagadas. Si la definición persistente aún tiene la ISO de
-# cloud-init, no se toma: al revertirla fallaría (apartado B.6 del manual).
+# cloud-init, se intenta quitar otra vez; si sigue ahí, la instantánea no se
+# toma: al revertirla fallaría (apartado B.6 del manual).
 #
 # Deja en CON_INSTANTANEA las que la tienen y, en NOTA_ENTREGA, cómo ha
 # quedado cada una de las demás. Un fallo en una no detiene a las otras.
@@ -2233,12 +2243,22 @@ anotar_sin_instantanea() {   # DOMINIO...
     done
 }
 
+# ¿Tiene la instantánea un nodo en el que cloud-init informó de errores? La
+# instantánea guarda el nodo tal como quedó: revertirla no lo arregla.
+instantanea_con_errores() {   # DOMINIO
+    en_lista "$1" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"} && [[ "${ESTADO_CI[$1]:-}" == "error" ]]
+}
+
 # Lo que se dice de un nodo en el resumen: nada si todo ha ido bien
 nota_nodo() {   # DOMINIO
-    if ! $EXAMEN || en_lista "$1" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
+    if ! $EXAMEN; then
         return 0
     fi
-    printf '  OJO: %s' "${NOTA_ENTREGA[$1]:-sin la instantánea ${INSTANTANEA_INICIAL}}"
+    if instantanea_con_errores "$1"; then
+        printf '  OJO: %s' "cloud-init informó de errores, y la instantánea lo guarda así"
+    elif ! en_lista "$1" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
+        printf '  OJO: %s' "${NOTA_ENTREGA[$1]:-sin la instantánea ${INSTANTANEA_INICIAL}}"
+    fi
 }
 
 # La línea del resumen sobre Podman. Solo se da por instalado si consta que
@@ -2250,21 +2270,27 @@ linea_podman() {
         echo "Podman       : instalado en ${NODO_PODMAN}"
     else
         echo "Podman       : en ${NODO_PODMAN}, sin confirmar (no consta que cloud-init haya terminado"
-        echo "               bien en él); compruébalo dentro con: ${PAQUETE_PODMAN} --version"
+        echo "               bien en él); compruébalo dentro con: podman --version"
     fi
 }
 
 # Cómo quedan los nodos, cómo arrancarlos y cómo volver a dejarlos como recién
 # creados
 resumen_entrega_examen() {
-    local host
+    local host errores=0
     local -a con=()
     for host in "${CLUSTER_NODOS[@]}"; do
         if en_lista "${PREFIJO_DOMINIO}-${host}" ${CON_INSTANTANEA[@]+"${CON_INSTANTANEA[@]}"}; then
             con+=( "$host" )
         fi
+        if instantanea_con_errores "${PREFIJO_DOMINIO}-${host}"; then
+            errores=$(( errores + 1 ))
+        fi
     done
-    if (( ${#con[@]} == ${#CLUSTER_NODOS[@]} )); then
+    if (( ${#con[@]} == ${#CLUSTER_NODOS[@]} && errores > 0 )); then
+        echo "Estado       : apagados, cada uno con la instantánea ${INSTANTANEA_INICIAL}; en ${errores} de ellos,"
+        echo "               cloud-init informó de errores (mira su nota)"
+    elif (( ${#con[@]} == ${#CLUSTER_NODOS[@]} )); then
         echo "Estado       : apagados, cada uno con la instantánea ${INSTANTANEA_INICIAL} (recién creado)"
     elif (( ${#con[@]} > 0 )); then
         echo "Estado       : ${#con[@]} de los ${#CLUSTER_NODOS[@]} nodos, apagados y con la instantánea ${INSTANTANEA_INICIAL}; los"
@@ -2285,6 +2311,11 @@ resumen_entrega_examen() {
     if (( ${#con[@]} < ${#CLUSTER_NODOS[@]} )); then
         echo
         echo "Para tenerla en todos, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
+        echo "y los vuelve a crear):"
+        echo "  $ORDEN_EJECUTADA"
+    elif (( errores > 0 )); then
+        echo
+        echo "Para tenerlos todos bien, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
         echo "y los vuelve a crear):"
         echo "  $ORDEN_EJECUTADA"
     fi
@@ -3356,7 +3387,7 @@ RAM_MB_MINIMO=512
 WAIT_TIMEOUT="${CI_PROVISION_WAIT_TIMEOUT:-300}"          # máximo antes de rendirse
 POLL_SECS="${CI_PROVISION_POLL_SECS:-3}"                  # cada cuánto se consulta
 GRACE_SECS="${CI_PROVISION_GRACE_SECS:-5}"                # margen si no se puede consultar cloud-init
-SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio de la base del clúster
+SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio (la base del clúster, el reinicio en frío y la entrega de --examen-glusterfs)
 
 ########################################
 # Opciones (valores por defecto)
@@ -3422,7 +3453,7 @@ DOMINIOS_CREADOS=()
 DISCOS_CREADOS=()
 DIRS_CREADOS=()          # directorios cloud-init nuevos de esta ejecución
 BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aunque falle lo siguiente
-ELIMINADO_ANTES=false     # true si --examen-glusterfs ha eliminado al empezar lo que ya existía
+ELIMINADO_ANTES=false     # true si se ha eliminado al empezar lo que ya existía (--limpiar, --examen-glusterfs)
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
 SALIDA_CONTROLADA=false   # true si se sale por un error propio (validaciones)
 INTERRUMPIDO=false        # true si el usuario pulsa Ctrl-C
@@ -3516,7 +3547,13 @@ al_salir() {
     if $CREACION_COMPLETA; then
         echo "Lo creado se conserva: no se deshace nada. Comprueba su estado con:" >&2
         echo "  virsh list --all" >&2
-        if $INTERRUMPIDO; then
+        if $EXAMEN; then
+            # Puede haberse cortado en la espera, en el reinicio en frío o con
+            # la mitad de las instantáneas tomadas: lo seguro es rehacerla
+            echo "OJO: la infraestructura ha quedado a medias: puede haber nodos encendidos y nodos" >&2
+            echo "     sin la instantánea ${INSTANTANEA_INICIAL}. Repite la orden, que los elimina y los vuelve a crear:" >&2
+            echo "       $ORDEN_EJECUTADA" >&2
+        elif $INTERRUMPIDO; then
             echo "OJO: no se ha expulsado el medio de cloud-init y la máquina se apagará en su primer" >&2
             echo "     reinicio. Cuando termine de configurarse, apágala y arráncala desde fuera" >&2
             echo "     (virsh shutdown NOMBRE; virsh start NOMBRE) antes de tomar instantáneas." >&2
@@ -3601,8 +3638,9 @@ Opciones:
                        crear, los elimina antes (solo esos; nada más), previa
                        confirmación
   --si                 Da por contestadas que sí las confirmaciones de --limpiar,
-                       $OPCION_EXAMEN, --eliminar y --eliminar-todo. Sin terminal (p.ej. desde otro
-                       script) son obligatorias: sin --si no se elimina nada.
+                       $OPCION_EXAMEN, --eliminar y --eliminar-todo. Sin terminal
+                       (p.ej. desde otro script) son obligatorias: sin --si no se
+                       elimina nada.
   --red NOMBRE         Red virtual a usar (por defecto se busca ${USUARIO}-red)
   --prefijo PREFIJO    Sustituye a tu usuario en los nombres: dominio PREFIJO-MAQUINA
                        y, en ese caso, también los discos (PREFIJO-MAQUINA.qcow2)
@@ -3632,9 +3670,10 @@ Ver y eliminar lo que ya tienes:
   --eliminar-todo      Elimina todas tus máquinas (las ${USUARIO}-*) con sus discos y
                        ofrece borrar los discos del silo que queden sin máquina.
   --version            Muestra la versión del script
-  --menu               Asistente con menús para hacer todo lo anterior sin tener que
-                       recordar las opciones. Es lo que se abre al ejecutar el script
-                       sin argumentos desde una terminal.
+  --menu               Asistente con menús para hacer todo lo anterior (salvo
+                       $OPCION_EXAMEN) sin tener que recordar las opciones. Es lo
+                       que se abre al ejecutar el script sin argumentos desde una
+                       terminal.
 
 En todas las máquinas:
   - Usuario 'administrador' con tu clave pública ($PUBKEY_PATH) y
@@ -3816,10 +3855,14 @@ Las IPs van de la .${CLUSTER_IP_INICIAL} en adelante (cámbialo con --ip-inicial
     DISCOS_NODO_OPT="${#UNIDADES_POSIBLES_NODO[@]}"
 }
 
-# La opción, con el prefijo y la red que se usaron: como elimina sin escribir
-# --limpiar, sin el prefijo iría contra las otras máquinas del alumno
+# La opción, con lo que se indicó al lanzarla y cambia lo que se crea. Como
+# elimina sin escribir --limpiar, sin el prefijo iría contra las otras máquinas
+# del alumno. No lleva --ip-inicial: lo añade quien propone otra.
 orden_examen() {
-    printf '%s' "$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }${RED_OPT:+--red $RED_OPT }$OPCION_EXAMEN"
+    printf '%s' "$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }${RED_OPT:+--red $RED_OPT }${RAM_OPT:+--ram $RAM_OPT }${VCPUS_OPT:+--vcpus $VCPUS_OPT }"
+    if $NO_ROOT; then printf '%s' "--no-root "; fi
+    if $NO_GRAFICOS; then printf '%s' "--no-virt-viewer "; fi
+    printf '%s' "$OPCION_EXAMEN"
 }
 
 # Modos: --gluster-cluster, --listar, --eliminar, --eliminar-todo, --menu

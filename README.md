@@ -40,7 +40,7 @@ Todas las máquinas que crea tienen:
 - `--listar`, `--eliminar` y `--eliminar-todo`: ver y eliminar lo que ya tienes, con sus
   discos, sin tocar nunca un disco que use otra máquina.
 - Sin argumentos (o con `--menu`): un **asistente con menús** que hace todo lo anterior
-  y te enseña el comando equivalente antes de ejecutarlo.
+  (salvo `--examen-glusterfs`) y te enseña el comando equivalente antes de ejecutarlo.
 
 ---
 
@@ -431,12 +431,13 @@ asistente.
 **Qué hace, en este orden:**
 
 1. **Elimina lo que ya tengas** de esta infraestructura: las máquinas
-   `usuario-server1`..`usuario-server4`, sus discos (`server1.qcow2`,
-   `server1-vdb.qcow2`...), la imagen base `gluster-base.qcow2` y sus ficheros
-   cloud-init. **Se pierde todo lo que hayas hecho en esas máquinas** (por
-   ejemplo, el boletín 2). Antes te enseña la lista exacta de lo que va a
-   eliminar y te pregunta; si contestas que no, no crea ni elimina nada. Nunca
-   toca otras máquinas ni otros ficheros de tu silo.
+   `usuario-server1`..`usuario-server4`, los discos que va a crear
+   (`server1.qcow2`, `server1-vdb.qcow2`...) y la imagen base
+   `gluster-base.qcow2`. **Se pierde todo lo que hayas hecho en esas máquinas**
+   (por ejemplo, el boletín 2). Antes te enseña la lista exacta de las máquinas
+   y los discos que va a eliminar y te pregunta; si contestas que no, no crea ni
+   elimina nada. Nunca toca otras máquinas ni otros ficheros de tu silo: si una
+   de esas máquinas tenía un disco con otro nombre, ese disco se queda.
 2. **Construye la imagen base** `gluster-base.qcow2`, como en el
    [boletín 2](#caso-cluster): Ubuntu 24.04 con `glusterfs-server` instalado y
    `glusterd` habilitado.
@@ -506,11 +507,19 @@ encendidos y sin instantánea.
   tienes que eliminarla tú con `virsh`.
 - **Algo responde ya en una IP** (error 42): suele ser un nodo hecho a mano que
   está encendido. Elimínalo también con `--eliminar`.
+- **Otra máquina tuya tiene una de las IPs** (error 42): el mensaje te da la
+  orden para eliminarla.
 - **El DHCP de tu red ocupa las `.10` a `.13`** (error 42): el mensaje te da la
   orden con `--ip-inicial` y el número que vale en tu red.
 - **Un nodo se queda sin la instantánea** (no se apagó a tiempo, o no terminó de
   configurarse): el resumen lo marca con `OJO`. Lo más seguro es repetir la
   orden, que elimina los cuatro nodos y los vuelve a crear.
+- **cloud-init informa de errores en un nodo**: el resumen también lo marca con
+  `OJO`. El nodo tiene la instantánea, pero guarda ese estado: repite la orden.
+  Si el nodo es `server4`, el resumen dice además que Podman está sin confirmar.
+- **Interrumpes la orden** (Ctrl+C) cuando los nodos ya están creados: no se
+  deshace nada y pueden quedar unos nodos con la instantánea y otros sin ella.
+  Repite la orden.
 - **Falla la imagen base** (error 71): la máquina se conserva para que puedas
   mirarla. Repite la misma orden y la vuelve a construir.
 
@@ -618,7 +627,7 @@ esos directorios los puedes borrar cuando quieras.
 | **39** | La imagen indicada con `--base` no existe, no es un `qcow2`, le falta la imagen de la que es copia o es el disco de una máquina; o no está `/home/ssoo-shared/ubuntu-base.qcow2` (con `--imagen ubuntu-base`) | Revisa el nombre; debe estar en el silo. Sin ubuntu-base, usa la imagen por defecto |
 | **40** | No se encuentra tu red virtual, o el nombre dado a `--red` no es válido | Créala con el nombre `TU_USUARIO-red`, o usa `--red` |
 | **41** | IP no válida o fuera de tu red | El mensaje indica las IPs libres de tu red |
-| **42** | IP ocupada: por el DHCP, por una reserva, por otra de tus máquinas o por algo que ya responde en ella | El mensaje indica las IPs libres de tu red (y, en el clúster, qué `--ip-inicial` usar) |
+| **42** | IP ocupada: por el DHCP, por una reserva, por otra de tus máquinas o por algo que ya responde en ella | El mensaje indica las IPs libres de tu red (y, en el clúster, qué `--ip-inicial` usar). Con `--examen-glusterfs`, si la IP la tiene una máquina tuya, indica cómo eliminarla |
 | **43** | No se puede interpretar la red | Revisar `virsh net-dumpxml TU_RED` |
 | **44** | Tienes varias redes virtuales | Indica cuál con `--red` |
 | **45** | Tu red virtual está inactiva | `virsh net-start TU_RED` |
