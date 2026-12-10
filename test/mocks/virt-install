@@ -7,6 +7,7 @@
 #   MOCK_VIRT_INSTALL_FALLA_EN=N     falla (sin crear nada) en la llamada número N
 #   MOCK_ISO_PERSISTENTE=1           la ISO de cloud-init queda también en la definición persistente
 #   MOCK_VIRT_INSTALL_CTRL_C=1       define el dominio y manda SIGINT al script que lo ha lanzado
+#   MOCK_VIRT_INSTALL_SENAL=SEÑAL    igual, con la señal que se diga (INT, TERM o HUP)
 
 S="${MOCK_STATE:?MOCK_STATE no definido}"
 mkdir -p "$S/dominios"
@@ -84,6 +85,8 @@ echo "$ip" > "$dir/ip"
 
 if [[ -n "${MOCK_VIRT_INSTALL_CTRL_C:-}" ]]; then
     kill -INT "$PPID"
+elif [[ -n "${MOCK_VIRT_INSTALL_SENAL:-}" ]]; then
+    kill "-$MOCK_VIRT_INSTALL_SENAL" "$PPID"
 fi
 
 if [[ -n "${MOCK_VIRT_INSTALL_FALLA_TARDE:-}" ]]; then

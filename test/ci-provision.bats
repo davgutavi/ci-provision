@@ -5,6 +5,11 @@
 # Ejecutar desde la raíz del repositorio:
 #   test_helper/bats-core/bin/bats test/
 
+setup_file() {
+    load 'helpers'
+    comprobar_requisitos
+}
+
 setup() {
     load 'helpers'
     load '../test_helper/bats-support/load'
@@ -649,6 +654,118 @@ qinfo() {
     assert_output --partial "dominio '${USUARIO}-server1' eliminado"
     ! dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/server1-vdg.qcow2" ]
+}
+
+@test "lo creado con la 3.0.4 sigue funcionando: se lista, se rehace y se elimina" {
+    # test/fixtures/ci-provision-3.0.4.sh es el ci-provision.sh de la 3.0.4, la
+    # versión con la que empezaron el curso los alumnos
+    local viejo="$REPO_DIR/test/fixtures/ci-provision-3.0.4.sh" n
+    run bash "$viejo" --version
+    assert_output --partial "3.0.4"
+    run bash "$viejo" --extra-disks web 192.168.7.2
+    assert_success
+    run bash "$viejo" --imagen debian12 db
+    assert_success
+    run bash "$viejo" --gluster-cluster
+    assert_success
+
+    run bash "$SCRIPT" --listar
+    assert_success
+    assert_output --partial "web.qcow2 (copia de noble-server-cloudimg-amd64.img) + 6 discos extra"
+    assert_output --partial "db.qcow2 (copia de debian12.qcow2)"
+    for n in 1 2 3 4; do
+        assert_output --partial "server$n.qcow2 (copia de gluster-base.qcow2) + 3 discos extra"
+    done
+    assert_output --partial "imagen base de: server1.qcow2, server2.qcow2, server3.qcow2, server4.qcow2"
+
+    # Se rehacen la máquina con IP fija y discos extra, y el clúster
+    run bash "$SCRIPT" --limpiar --si --extra-disks web 192.168.7.2
+    assert_success
+    assert_output --partial "--limpiar: se van a eliminar"
+    dominio_existe "${USUARIO}-web"
+    [ "$(wc -l < "$MOCK_STATE/dominios/${USUARIO}-web/discos" | tr -d ' ')" -eq 7 ]
+    run bash "$SCRIPT" --limpiar --si --gluster-cluster
+    assert_success
+    assert_output --partial "--limpiar: se van a eliminar"
+    dominio_existe "${USUARIO}-server1" && dominio_existe "${USUARIO}-server4"
+
+    # Y se elimina lo de la 3.0.4 que quedaba, con su disco y su cloud-init
+    run bash "$SCRIPT" --eliminar --si db
+    assert_success
+    ! dominio_existe "${USUARIO}-db"
+    [ ! -e "$SILO/db.qcow2" ] && [ ! -d "$SILO/cloudinit-${USUARIO}-db" ]
+    [ -e "$SILO/debian12.qcow2" ]
+}
+
+@test "el mismo alumno lanza dos máquinas a la vez: las dos terminan bien, cada una con lo suyo" {
+    local o1="$BATS_TEST_TMPDIR/web.out" o2="$BATS_TEST_TMPDIR/db.out" p1 p2 rc1=0 rc2=0
+    # Sin la imagen en el silo: las dos ejecuciones la descargan a la vez
+    rm "$SILO/noble-server-cloudimg-amd64.img"
+    bash "$SCRIPT" --extra-disks web >"$o1" 2>&1 & p1=$!
+    bash "$SCRIPT" --extra-disks db  >"$o2" 2>&1 & p2=$!
+    wait "$p1" || rc1=$?
+    wait "$p2" || rc2=$?
+    [ "$rc1" -eq 0 ] || { cat "$o1"; false; }
+    [ "$rc2" -eq 0 ] || { cat "$o2"; false; }
+    dominio_existe "${USUARIO}-web"
+    dominio_existe "${USUARIO}-db"
+    # Cada máquina con sus siete discos, y nada a medias en el silo
+    [ "$(sort "$MOCK_STATE/dominios/${USUARIO}-web/discos" | tr '\n' ' ')" = \
+      "$(printf '%s\n' "$SILO"/web.qcow2 "$SILO"/web-vd{b..g}.qcow2 | sort | tr '\n' ' ')" ]
+    [ "$(sort "$MOCK_STATE/dominios/${USUARIO}-db/discos" | tr '\n' ' ')" = \
+      "$(printf '%s\n' "$SILO"/db.qcow2 "$SILO"/db-vd{b..g}.qcow2 | sort | tr '\n' ' ')" ]
+    [ -z "$(compgen -G "$SILO/*.descargando*")" ]
+    [ "$(qemu-img info --output=json "$SILO/noble-server-cloudimg-amd64.img" | jq -r .format)" = qcow2 ]
+    grep -qx 'local-hostname: web' "$SILO/cloudinit-${USUARIO}-web/cip-meta.yaml"
+    grep -qx 'local-hostname: db'  "$SILO/cloudinit-${USUARIO}-db/cip-meta.yaml"
+}
+
+@test "dos alumnos crean a la vez una máquina con el mismo nombre: cada uno la suya, y eliminar una no toca la otra" {
+    local a1 a2 h1 h2 r1 r2 o1="$BATS_TEST_TMPDIR/a1.out" o2="$BATS_TEST_TMPDIR/a2.out" p1 p2 rc1=0 rc2=0
+    preparar_alumno alumno1 21; h1="$ALUMNO_HOME"; a1="$ALUMNO_PATH"
+    preparar_alumno alumno2 22; h2="$ALUMNO_HOME"; a2="$ALUMNO_PATH"
+
+    HOME="$h1" PATH="$a1" bash "$SCRIPT" --extra-disks server1 >"$o1" 2>&1 & p1=$!
+    HOME="$h2" PATH="$a2" bash "$SCRIPT" --extra-disks server1 >"$o2" 2>&1 & p2=$!
+    wait "$p1" || rc1=$?
+    wait "$p2" || rc2=$?
+    [ "$rc1" -eq 0 ] || { cat "$o1"; false; }
+    [ "$rc2" -eq 0 ] || { cat "$o2"; false; }
+
+    # Cada uno, su dominio con su prefijo, sus discos en su silo y su red
+    grep -qx "$h1/imagenesMV/server1.qcow2" "$MOCK_STATE/dominios/alumno1-server1/discos"
+    grep -qx "$h2/imagenesMV/server1.qcow2" "$MOCK_STATE/dominios/alumno2-server1/discos"
+    grep -q -- "--name alumno1-server1 .*--network network=alumno1-red " "$MOCK_STATE/log"
+    grep -q -- "--name alumno2-server1 .*--network network=alumno2-red " "$MOCK_STATE/log"
+    ! grep -q "$h2" "$MOCK_STATE/dominios/alumno1-server1/discos"
+
+    # --listar de uno no enseña la máquina del otro
+    HOME="$h1" PATH="$a1" run bash "$SCRIPT" --listar
+    assert_success
+    assert_output --partial "alumno1-server1"
+    refute_output --partial "alumno2-server1"
+
+    # Eliminar la del primero deja intacta la del segundo
+    HOME="$h1" PATH="$a1" run bash "$SCRIPT" --eliminar --si server1
+    assert_success
+    ! dominio_existe alumno1-server1
+    [ ! -e "$h1/imagenesMV/server1.qcow2" ]
+    dominio_existe alumno2-server1
+    [ -e "$h2/imagenesMV/server1.qcow2" ] && [ -e "$h2/imagenesMV/server1-vdg.qcow2" ]
+    [ -d "$h2/imagenesMV/cloudinit-alumno2-server1" ]
+}
+
+@test "Ctrl+C, TERM o HUP durante la creación: código 130 y se deshace todo" {
+    local s
+    for s in INT TERM HUP; do
+        MOCK_VIRT_INSTALL_SENAL="$s" run bash "$SCRIPT" --extra-disks server1
+        assert_failure 130
+        assert_output --partial "Interrumpido por el usuario."
+        assert_output --partial "dominio '${USUARIO}-server1' eliminado"
+        ! dominio_existe "${USUARIO}-server1"
+        [ -z "$(compgen -G "$SILO/server1*")" ]
+        [ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]
+    done
 }
 
 @test "una segunda señal mientras se deshace lo creado no corta el deshacer" {
