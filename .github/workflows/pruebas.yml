@@ -1,0 +1,50 @@
+# Lanza las comprobaciones del proyecto en cada subida a dev y a main, y en
+# cada petición de cambios hacia main: sintaxis, shellcheck y la suite de bats
+# (que empieza comprobando que ci-provision.sh está al día respecto a src/ y lib/).
+name: Pruebas
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    name: Sintaxis, shellcheck y bats
+    # El mismo sistema que los servidores de la asignatura
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Descargar el repositorio con los submódulos de bats
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Instalar qemu-img, jq, shellcheck y ssh-keygen
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-utils jq shellcheck openssh-client
+
+      - name: Sintaxis (bash -n)
+        run: |
+          for f in ci-provision.sh src/main.sh lib/*.sh tools/*.sh; do
+              bash -n "$f"
+          done
+
+      # En el script distribuible solo cuentan los errores; en tools/, también
+      # los avisos.
+      - name: shellcheck
+        run: |
+          shellcheck -S error -s bash ci-provision.sh
+          shellcheck -S warning -s bash tools/*.sh
+
+      - name: Tests (bats)
+        run: test_helper/bats-core/bin/bats test/

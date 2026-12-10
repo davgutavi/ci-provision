@@ -69,6 +69,15 @@ Los simuladores admiten variables de entorno para provocar situaciones
 concretas (el agente que tarda en responder, cloud-init que falla, la descarga
 que se corrompe, etc.); están documentadas en la cabecera de cada mock.
 
+### En GitHub, en cada subida
+
+El flujo `.github/workflows/pruebas.yml` repite estas comprobaciones en GitHub,
+sobre Ubuntu 22.04, en cada subida a `dev` y a `main` y en cada petición de
+cambios hacia `main`: `bash -n` sobre el script y sus fuentes, `shellcheck`
+(en `ci-provision.sh` solo cuentan los errores; en `tools/`, también los
+avisos) y la suite de bats entera. El resultado se ve en la pestaña "Actions"
+del repositorio y junto a cada commit.
+
 ## Pruebas en un servidor de la asignatura
 
 `tools/pruebas-servidor.sh` ejecuta el script de verdad contra libvirt, por fases:
