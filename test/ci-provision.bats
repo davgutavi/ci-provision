@@ -380,8 +380,10 @@ qinfo() {
 
     # Ficheros cloud-init protegidos y sin red estática
     local d="$SILO/cloudinit-${USUARIO}-server1"
-    [ "$(stat -f %Lp "$d" 2>/dev/null || stat -c %a "$d")" = "700" ]
-    [ "$(stat -f %Lp "$d/cip-user.yaml" 2>/dev/null || stat -c %a "$d/cip-user.yaml")" = "600" ]
+    # Primero el stat de GNU: con su opción -f, el de GNU describe el sistema
+    # de ficheros en vez de fallar, y el de macOS no tiene la opción -c
+    [ "$(stat -c %a "$d" 2>/dev/null || stat -f %Lp "$d")" = "700" ]
+    [ "$(stat -c %a "$d/cip-user.yaml" 2>/dev/null || stat -f %Lp "$d/cip-user.yaml")" = "600" ]
     [ ! -e "$d/cip-net.yaml" ]
 
     # Espera, expulsión del medio y resumen con la IP
