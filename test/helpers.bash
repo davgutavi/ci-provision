@@ -86,6 +86,31 @@ dominio_existe() {
     [[ -d "$MOCK_STATE/dominios/$1" ]]
 }
 
+# Escribe RUTA (por defecto, el PATH actual) sin el programa PROGRAMA: cada
+# directorio que lo contiene se sustituye por otro con enlaces a todo lo demás.
+# Sirve para probar qué pasa cuando falta un programa que el sistema sí tiene
+# instalado (por ejemplo, el whiptail de /usr/bin en Ubuntu).
+path_sin() {   # PROGRAMA [RUTA]
+    local prog="$1" ruta="${2:-$PATH}" resultado="" d f espejo n=0
+    local -a dirs
+    IFS=: read -ra dirs <<< "$ruta"
+    for d in "${dirs[@]}"; do
+        if [[ -e "$d/$prog" ]]; then
+            n=$((n + 1))
+            espejo="$BATS_TEST_TMPDIR/path-sin-$prog-$n"
+            mkdir -p "$espejo"
+            for f in "$d"/*; do
+                if [[ "${f##*/}" != "$prog" ]]; then
+                    ln -s "$f" "$espejo/"
+                fi
+            done
+            d="$espejo"
+        fi
+        resultado+="${resultado:+:}$d"
+    done
+    printf '%s\n' "$resultado"
+}
+
 # Ejecuta un comando con una pseudoterminal y, cuando su salida contiene PATRON,
 # le escribe RESPUESTA (para probar las confirmaciones por teclado)
 con_terminal() {   # PATRON RESPUESTA COMANDO...

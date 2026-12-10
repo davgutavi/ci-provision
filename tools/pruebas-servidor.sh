@@ -129,6 +129,17 @@ reinicia_bien() {   # DOMINIO
     grep -q '<on_reboot>restart</on_reboot>' <<< "$xml"
 }
 
+# Todos los discos qcow2 de la definición llevan discard='unmap' y
+# detect_zeroes='unmap', y hay tantos como se esperan
+discos_sin_ceros() {   # DOMINIO NUMERO_DE_DISCOS
+    local xml drivers
+    xml="$(virsh dumpxml "$1" 2>/dev/null)"
+    drivers="$(grep "<driver name='qemu' type='qcow2'" <<< "$xml" || true)"
+    [[ "$(grep -c . <<< "$drivers")" == "$2" ]] \
+        && [[ "$(grep -c "discard='unmap'" <<< "$drivers")" == "$2" ]] \
+        && [[ "$(grep -c "detect_zeroes='unmap'" <<< "$drivers")" == "$2" ]]
+}
+
 # 'sudo systemctl reboot' dentro de la máquina; éxito si vuelve a estar en
 # marcha y a responder en su IP (y no se queda apagada)
 reinicia_desde_dentro() {   # IP DOMINIO
@@ -306,6 +317,7 @@ fase_b() {
     comprueba "sin ISO de cloud-init (persistente)" bash -c "! virsh domblklist ${USUARIO}-pruebas1 --inactive | grep -q cloudinit"
     comprueba "disco COW de $NOBLE" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/pruebas1.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
     comprueba "variante de SO ubuntu24.04" bash -c "virsh dumpxml ${USUARIO}-pruebas1 | grep -q 'ubuntu.com/ubuntu/24.04'"
+    comprueba "el disco con discard y detect_zeroes en unmap" discos_sin_ceros "${USUARIO}-pruebas1" 1
     comprueba "directorio cloud-init 700" bash -c "[ \"\$(stat -c %a '$SILO/cloudinit-${USUARIO}-pruebas1')\" = 700 ]"
     comprueba "cip-user.yaml 600" bash -c "[ \"\$(stat -c %a '$SILO/cloudinit-${USUARIO}-pruebas1/cip-user.yaml')\" = 600 ]"
 
@@ -341,6 +353,7 @@ fase_b() {
         [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -15 | sed 's/^/    | /'; }
         grep -q "^--limpiar: se van a eliminar" <<< "$salida" && ok "--limpiar ha eliminado la máquina anterior" || ko "--limpiar no actuó"
         comprueba "7 discos virtio conectados" bash -c "[ \"\$(virsh domblklist ${USUARIO}-pruebas1 | grep -c '^ vd')\" = 7 ]"
+        comprueba "los 7 discos con discard y detect_zeroes en unmap" discos_sin_ceros "${USUARIO}-pruebas1" 7
         comprueba "network-config con 'routes:'" grep -q "routes:" "$SILO/cloudinit-${USUARIO}-pruebas1/cip-net.yaml"
         comprueba "el agente reporta la IP fija" bash -c "virsh domifaddr ${USUARIO}-pruebas1 --source agent | grep -q ' $IP_LIBRE/'"
 

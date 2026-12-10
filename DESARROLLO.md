@@ -69,6 +69,15 @@ Los simuladores admiten variables de entorno para provocar situaciones
 concretas (el agente que tarda en responder, cloud-init que falla, la descarga
 que se corrompe, etc.); están documentadas en la cabecera de cada mock.
 
+### En GitHub, en cada subida
+
+El flujo `.github/workflows/pruebas.yml` repite estas comprobaciones en GitHub,
+sobre Ubuntu 22.04, en cada subida a `dev` y a `main` y en cada petición de
+cambios hacia `main`: `bash -n` sobre el script y sus fuentes, `shellcheck`
+(en `ci-provision.sh` solo cuentan los errores; en `tools/`, también los
+avisos) y la suite de bats entera. El resultado se ve en la pestaña "Actions"
+del repositorio y junto a cada commit.
+
 ## Pruebas en un servidor de la asignatura
 
 `tools/pruebas-servidor.sh` ejecuta el script de verdad contra libvirt, por fases:
@@ -165,6 +174,14 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   cuando cloud-init termina, el script la apaga y la arranca desde fuera
   (`reiniciar_en_frio`, espera.sh) y comprueba `on_reboot` en `virsh dumpxml`.
   Detectado al grabar el boletín 2 (19-oct-2026).
+- Cada disco se conecta con `discard=unmap,detect_zeroes=unmap`. Sin esas
+  opciones, QEMU guarda en el qcow2 como datos cada bloque de ceros que escribe
+  la máquina, y las órdenes del boletín 2 que recorren un disco entero (un `dd`
+  de una unidad, `pvmove`, crear o reconstruir un RAID) escriben sobre todo
+  ceros: los discos extra acaban ocupando en el servidor casi su tamaño
+  completo. Uno de los servidores se llenó así en diciembre de 2026. Con ellas,
+  los ceros no ocupan sitio y lo que la máquina descarta (`fstrim`,
+  `lvremove`) se devuelve al servidor. Las máquinas creadas antes no cambian.
 - `virsh change-media --eject` con `--live --config` a la vez falla en cuanto
   una de las dos definiciones ya está limpia; se hacen por separado y se
   decide por el estado final.

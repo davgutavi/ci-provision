@@ -3300,7 +3300,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.0"
+VERSION="3.1.1"
 
 ########################################
 # Configuración general
@@ -4111,8 +4111,12 @@ construir_comando() {
         --import
     )
 
+    # detect_zeroes=unmap: los bloques de ceros que escribe la máquina no ocupan
+    # sitio en el servidor (un dd de una unidad, un pvmove o un RAID escriben
+    # sobre todo ceros). discard=unmap: lo que la máquina descarta (fstrim,
+    # lvremove) se devuelve al servidor.
     for disco in "$@"; do
-        VIRT_INSTALL_CMD+=( --disk "path=${disco},format=qcow2,bus=virtio" )
+        VIRT_INSTALL_CMD+=( --disk "path=${disco},format=qcow2,bus=virtio,discard=unmap,detect_zeroes=unmap" )
     done
 
     VIRT_INSTALL_CMD+=(
