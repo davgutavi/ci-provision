@@ -987,7 +987,8 @@ PY
     ln -s "$REPO_DIR/test/mocks/virsh" "$bin/virsh"
     ln -s "$REPO_DIR/test/mocks/virt-install" "$bin/virt-install"
     ln -s "$REPO_DIR/test/mocks/wget" "$bin/wget"
-    PATH="$bin:${PATH#"$REPO_DIR/test/mocks:"}" run bash "$SCRIPT" --menu
+    # Sin el whiptail simulado y sin el del sistema, si lo hay
+    PATH="$(path_sin whiptail "$bin:${PATH#"$REPO_DIR/test/mocks:"}")" run bash "$SCRIPT" --menu
     assert_failure 38
     assert_output --partial "whiptail"
     run bash "$SCRIPT" --menu server1
