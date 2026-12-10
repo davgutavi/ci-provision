@@ -461,6 +461,34 @@ qinfo() {
     assert_output --partial "contraseña: MiPass1"
 }
 
+@test "cada disco se conecta con discard=unmap y detect_zeroes=unmap (máquina con discos extra, clúster y --dry-run)" {
+    # Cuenta los --disk de las órdenes de virt-install registradas y cuántos
+    # llevan las dos opciones
+    discos_con_opciones() {
+        local todos con
+        todos="$(grep '^virt-install' "$MOCK_STATE/log" | grep -o -- '--disk [^ ]*' | wc -l | tr -d ' ')"
+        con="$(grep '^virt-install' "$MOCK_STATE/log" | grep -o -- '--disk [^ ]*' \
+            | grep -c ',bus=virtio,discard=unmap,detect_zeroes=unmap$' || true)"
+        echo "$todos $con"
+    }
+
+    # (otro nombre que server1, que es el primer nodo del clúster)
+    run bash "$SCRIPT" --extra-disks web 192.168.7.2
+    assert_success
+    [ "$(discos_con_opciones)" = "7 7" ]
+
+    : > "$MOCK_STATE/log"
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    # La base (1 disco) y los cuatro nodos (1 + 3 discos cada uno)
+    [ "$(discos_con_opciones)" = "17 17" ]
+
+    # Lo que ve el alumno en la simulación
+    run bash "$SCRIPT" --dry-run db
+    assert_success
+    assert_output --partial "db.qcow2,format=qcow2,bus=virtio,discard=unmap,detect_zeroes=unmap"
+}
+
 @test "IP fija y --extra-disks: 7 discos en orden y network-config con routes" {
     run bash "$SCRIPT" --extra-disks server1 192.168.7.2
     assert_success

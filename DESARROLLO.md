@@ -174,6 +174,14 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   cuando cloud-init termina, el script la apaga y la arranca desde fuera
   (`reiniciar_en_frio`, espera.sh) y comprueba `on_reboot` en `virsh dumpxml`.
   Detectado al grabar el boletín 2 (19-oct-2026).
+- Cada disco se conecta con `discard=unmap,detect_zeroes=unmap`. Sin esas
+  opciones, QEMU guarda en el qcow2 como datos cada bloque de ceros que escribe
+  la máquina, y las órdenes del boletín 2 que recorren un disco entero (un `dd`
+  de una unidad, `pvmove`, crear o reconstruir un RAID) escriben sobre todo
+  ceros: los discos extra acaban ocupando en el servidor casi su tamaño
+  completo. Uno de los servidores se llenó así en diciembre de 2026. Con ellas,
+  los ceros no ocupan sitio y lo que la máquina descarta (`fstrim`,
+  `lvremove`) se devuelve al servidor. Las máquinas creadas antes no cambian.
 - `virsh change-media --eject` con `--live --config` a la vez falla en cuanto
   una de las dos definiciones ya está limpia; se hacen por separado y se
   decide por el estado final.
