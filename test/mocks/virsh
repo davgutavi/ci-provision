@@ -20,6 +20,11 @@
 #   MOCK_UNDEFINE_SENAL=SEÑAL  el primer 'virsh undefine' manda esa señal (INT, TERM o HUP)
 #                            al script que lo ha lanzado, como un segundo Ctrl+C mientras
 #                            el script deshace lo creado
+#   MOCK_CORTA="ORDEN:SEÑAL" la primera 'virsh ORDEN' sobre un dominio que existe se corta
+#                            como con un Ctrl+C en el terminal: la señal llega al script
+#                            que la ha lanzado y a la propia orden, que termina sin hacer nada
+#   MOCK_CUELGA=ORDEN        la primera 'virsh ORDEN' sobre un dominio que existe se queda
+#                            colgada 30 s (avisa creando $MOCK_STATE/colgado) y luego sigue
 #   MOCK_EJECT_NUNCA=1       'change-media --eject' nunca consigue expulsar la ISO
 #   MOCK_VARIAS_IFACES=1     domifaddr muestra además una interfaz secundaria sin IPv4
 #   MOCK_SHUTDOWN_NUNCA_DESDE="DOMINIO:N"  desde su N-ésimo 'virsh shutdown', ese
@@ -63,6 +68,19 @@ contador() {   # contador NOMBRE FICHERO → incrementa y devuelve el valor
     echo "$n" > "$f"
     echo "$n"
 }
+
+if [[ -n "${MOCK_CORTA:-}" && "$cmd" == "${MOCK_CORTA%%:*}" && ! -e "$S/corta_enviada" ]] \
+        && existe_dominio "${1:-}"; then
+    touch "$S/corta_enviada"
+    kill "-${MOCK_CORTA#*:}" "$PPID"
+    kill "-${MOCK_CORTA#*:}" "$$"
+fi
+
+if [[ -n "${MOCK_CUELGA:-}" && "$cmd" == "$MOCK_CUELGA" && ! -e "$S/colgado" ]] \
+        && existe_dominio "${1:-}"; then
+    touch "$S/colgado"
+    sleep 30
+fi
 
 case "$cmd" in
     version)

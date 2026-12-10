@@ -692,7 +692,7 @@ qinfo() {
     # Y se elimina lo de la 3.0.4 que quedaba, con su disco y su cloud-init
     run bash "$SCRIPT" --eliminar --si db
     assert_success
-    ! dominio_existe "${USUARIO}-db"
+    [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-db" ]]
     [ ! -e "$SILO/db.qcow2" ] && [ ! -d "$SILO/cloudinit-${USUARIO}-db" ]
     [ -e "$SILO/debian12.qcow2" ]
 }
@@ -737,7 +737,8 @@ qinfo() {
     grep -qx "$h2/imagenesMV/server1.qcow2" "$MOCK_STATE/dominios/alumno2-server1/discos"
     grep -q -- "--name alumno1-server1 .*--network network=alumno1-red " "$MOCK_STATE/log"
     grep -q -- "--name alumno2-server1 .*--network network=alumno2-red " "$MOCK_STATE/log"
-    ! grep -q "$h2" "$MOCK_STATE/dominios/alumno1-server1/discos"
+    run grep -q "$h2" "$MOCK_STATE/dominios/alumno1-server1/discos"
+    assert_failure
 
     # --listar de uno no enseña la máquina del otro
     HOME="$h1" PATH="$a1" run bash "$SCRIPT" --listar
@@ -748,7 +749,7 @@ qinfo() {
     # Eliminar la del primero deja intacta la del segundo
     HOME="$h1" PATH="$a1" run bash "$SCRIPT" --eliminar --si server1
     assert_success
-    ! dominio_existe alumno1-server1
+    [[ ! -d "$MOCK_STATE/dominios/alumno1-server1" ]]
     [ ! -e "$h1/imagenesMV/server1.qcow2" ]
     dominio_existe alumno2-server1
     [ -e "$h2/imagenesMV/server1.qcow2" ] && [ -e "$h2/imagenesMV/server1-vdg.qcow2" ]
@@ -762,7 +763,7 @@ qinfo() {
         assert_failure 130
         assert_output --partial "Interrumpido por el usuario."
         assert_output --partial "dominio '${USUARIO}-server1' eliminado"
-        ! dominio_existe "${USUARIO}-server1"
+        [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
         [ -z "$(compgen -G "$SILO/server1*")" ]
         [ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]
     done
@@ -776,11 +777,78 @@ qinfo() {
         assert_output --partial "Interrumpido por el usuario."
         assert_output --partial "disco '$SILO/server1-vdg.qcow2' eliminado"
         assert_output --partial "(nada que existiera antes de ejecutar el script se ha tocado)"
-        ! dominio_existe "${USUARIO}-server1"
+        [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
         [ -z "$(compgen -G "$SILO/server1*")" ]
         [ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]
         rm -f "$MOCK_STATE/undefine_senal_enviada"
     done
+}
+
+@test "con la salida en una tubería que se cierra, se deshace igual (con Ctrl+C o sin él)" {
+    # head se va tras leer N líneas, como un tee al que mata el mismo Ctrl+C
+    local r="$BATS_TEST_TMPDIR/codigo"
+    MOCK_VIRT_INSTALL_CTRL_C=1 bash -c 'bash "$1" --extra-disks server1 2>&1 | head -3 >/dev/null; echo "${PIPESTATUS[0]}" > "$2"' _ "$SCRIPT" "$r"
+    [ "$(cat "$r")" = 130 ]
+    [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [ -z "$(compgen -G "$SILO/server1*")" ]
+    [[ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+
+    # Sin Ctrl+C: la tubería de la salida se cierra a mitad de la creación (los
+    # errores siguen en el terminal, aquí en un fichero)
+    local e="$BATS_TEST_TMPDIR/errores"
+    bash -c 'bash "$1" --extra-disks server1 2>"$3" | head -1 >/dev/null; echo "${PIPESTATUS[0]}" > "$2"' _ "$SCRIPT" "$r" "$e"
+    [ "$(cat "$r")" = 141 ]
+    grep -q "Interrumpido: se ha cerrado la orden que recibía la salida del script" "$e"
+    grep -q "disco '$SILO/server1.qcow2' eliminado" "$e"
+    [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [ -z "$(compgen -G "$SILO/server1*")" ]
+}
+
+@test "si un Ctrl+C corta la comprobación o el apagado de la máquina al deshacer, se avisa y se conservan sus discos" {
+    local orden
+    for orden in dominfo destroy; do
+        MOCK_VIRT_INSTALL_CTRL_C=1 MOCK_CORTA="$orden:INT" run bash "$SCRIPT" --extra-disks server1
+        assert_failure 130
+        assert_output --partial "dominio '${USUARIO}-server1': interrumpido antes de eliminarlo"
+        assert_output --partial "$SCRIPT --eliminar server1"
+        refute_output --partial "dominio '${USUARIO}-server1' eliminado"
+        # La máquina sigue ahí, y sus discos y su cloud-init también
+        [[ -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+        [ -e "$SILO/server1.qcow2" ] && [ -e "$SILO/server1-vdg.qcow2" ]
+        [[ -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+        # Y la orden que se propone lo elimina todo
+        run bash "$SCRIPT" --eliminar --si server1
+        assert_success
+        [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+        [ -z "$(compgen -G "$SILO/server1*")" ]
+        rm -f "$MOCK_STATE/corta_enviada"
+    done
+}
+
+@test "un virsh colgado mientras se deshace se puede cortar con Ctrl+C, y el deshacer sigue" {
+    # El Ctrl+C del terminal llega a todo el grupo de procesos: al script, que
+    # lo ignora mientras deshace, y al virsh colgado, que tiene que poder morir
+    MOCK_VIRT_INSTALL_CTRL_C=1 MOCK_CUELGA=undefine run python3 - "$SCRIPT" "$MOCK_STATE/colgado" <<'PY'
+import os, signal, subprocess, sys, time
+script, marca = sys.argv[1], sys.argv[2]
+p = subprocess.Popen(["bash", script, "--extra-disks", "server1"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+inicio = time.time()
+while not os.path.exists(marca) and time.time() - inicio < 10:
+    time.sleep(0.1)
+os.killpg(p.pid, signal.SIGINT)
+try:
+    salida, _ = p.communicate(timeout=10)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    print("el script no ha terminado: el virsh colgado no se ha podido cortar")
+    sys.exit(1)
+print(salida.decode())
+sys.exit(p.returncode)
+PY
+    assert_failure 130
+    assert_output --partial "dominio '${USUARIO}-server1': no se ha podido eliminar. Hazlo tú: virsh undefine ${USUARIO}-server1"
+    assert_output --partial "disco '$SILO/server1-vdg.qcow2' eliminado"
 }
 
 @test "combinaciones incompatibles: error 10 (y --disco igual a un disco extra: 16)" {
