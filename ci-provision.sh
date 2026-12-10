@@ -3530,6 +3530,11 @@ al_salir() {
     # Un fallo aquí dentro (p.ej. un echo con el terminal ya cerrado) no debe
     # impedir que se deshaga lo creado
     set +e
+    # Ni un segundo Ctrl+C: su 'exit' cortaría el deshacer a medias. Lo que
+    # queda (eliminar dominios y ficheros) es corto. Con ':' y no con '' (que
+    # se heredaría), un virsh que se quede colgado sí se puede cortar: falla
+    # ese paso, se avisa y el deshacer sigue con el resto.
+    trap ':' INT TERM HUP
 
     if (( code == 0 )); then
         return 0

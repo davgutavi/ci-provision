@@ -651,6 +651,21 @@ qinfo() {
     [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/server1-vdg.qcow2" ]
 }
 
+@test "una segunda señal mientras se deshace lo creado no corta el deshacer" {
+    local s
+    for s in INT TERM HUP; do
+        MOCK_VIRT_INSTALL_CTRL_C=1 MOCK_UNDEFINE_SENAL="$s" run bash "$SCRIPT" --extra-disks server1
+        assert_failure 130
+        assert_output --partial "Interrumpido por el usuario."
+        assert_output --partial "disco '$SILO/server1-vdg.qcow2' eliminado"
+        assert_output --partial "(nada que existiera antes de ejecutar el script se ha tocado)"
+        ! dominio_existe "${USUARIO}-server1"
+        [ -z "$(compgen -G "$SILO/server1*")" ]
+        [ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]
+        rm -f "$MOCK_STATE/undefine_senal_enviada"
+    done
+}
+
 @test "combinaciones incompatibles: error 10 (y --disco igual a un disco extra: 16)" {
     run bash "$SCRIPT" --dry-run --glusterfs --extra-disks gluster-base
     assert_failure 10
