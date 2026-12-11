@@ -170,7 +170,7 @@ elimina_maquina() {
     virsh undefine "${USUARIO}-${maq}" --snapshots-metadata >/dev/null 2>&1
     rm -f "$SILO/${maq}.qcow2"
     for u in vdb vdc vdd vde vdf vdg vdh; do rm -f "$SILO/${maq}-${u}.qcow2"; done
-    rm -rf "$SILO/cloudinit-${USUARIO}-${maq}" "$SILO/cloudinit-${USUARIO}-${maq}.dry-run"
+    rm -rf "$SILO/cloudinit-${USUARIO}-${maq}" "$SILO/cloudinit-${USUARIO}-${maq}.dry-run" "$SILO/cloudinit-${USUARIO}-${maq}.apartado"
 }
 
 # Pasarela de la red del usuario y una IP libre para las pruebas
@@ -381,6 +381,17 @@ fase_b() {
         comprueba "tras revertir 'inicio', un reboot desde dentro no la apaga" reinicia_desde_dentro "$IP_LIBRE" "$d"
         virsh snapshot-delete "$d" antesdeliarla >/dev/null 2>&1
         virsh snapshot-delete "$d" inicio >/dev/null 2>&1
+
+        # Como una máquina hecha a mano: encendida en su IP fija y sin sus
+        # ficheros cloud-init (se apartan un momento). --limpiar tiene que
+        # reconocerla por la tabla ARP del servidor y no dar el error 42.
+        comprueba "tras un ping, 'virsh domifaddr --source arp' da la IP fija" bash -c "ping -c1 -W1 $IP_LIBRE >/dev/null; virsh domifaddr $d --source arp | grep -q ' $IP_LIBRE/'"
+        mv "$SILO/cloudinit-$d" "$SILO/cloudinit-$d.apartado"
+        salida="$(ejecutar_script --dry-run --limpiar --extra-disks pruebas1 "$IP_LIBRE" 2>&1)"; rc=$?
+        echo "$salida" >> "$LOG"
+        mv "$SILO/cloudinit-$d.apartado" "$SILO/cloudinit-$d"
+        [[ $rc == 0 ]] && ok "--limpiar acepta la IP de la máquina que rehace, sin sus ficheros cloud-init" \
+            || { ko "código $rc con la máquina sin ficheros cloud-init"; echo "$salida" | tail -8 | sed 's/^/    | /'; }
     fi
 
     # ---------- B3: --ssh-pass, --no-root y --no-virt-viewer ----------

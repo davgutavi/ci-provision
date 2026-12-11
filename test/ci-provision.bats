@@ -1966,6 +1966,50 @@ PY
     assert_output --partial "Algo responde ya en la IP '192.168.7.30'"
 }
 
+@test "--limpiar rehace una máquina hecha a mano que responde en su IP fija (también un nodo del clúster)" {
+    # Hecha a mano, encendida, con su disco en el silo y sin ficheros cloud-init
+    qemu-img create -q -f qcow2 "$SILO/server1.qcow2" 1G
+    definir_dominio "${USUARIO}-server1" running "$SILO/server1.qcow2"
+    echo 192.168.7.2 > "$MOCK_STATE/dominios/${USUARIO}-server1/ip"
+    echo 192.168.7.2 > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --si --limpiar --extra-disks server1 192.168.7.2 </dev/null
+    assert_success
+    refute_output --partial "Algo responde ya"
+    [ -e "$SILO/server1-vdg.qcow2" ]
+    [[ -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+    bash "$SCRIPT" --eliminar --si server1 >/dev/null
+
+    # El clúster, con server1 hecho a mano en la .10
+    qemu-img create -q -f qcow2 "$SILO/server1.qcow2" 1G
+    definir_dominio "${USUARIO}-server1" running "$SILO/server1.qcow2"
+    echo 192.168.7.10 > "$MOCK_STATE/dominios/${USUARIO}-server1/ip"
+    echo 192.168.7.10 > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    refute_output --partial "Algo responde ya"
+    [[ -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+}
+
+@test "si la IP fija responde y es de otra máquina tuya, el error 42 la nombra y da la orden para eliminarla" {
+    qemu-img create -q -f qcow2 "$SILO/web.qcow2" 1G
+    definir_dominio "${USUARIO}-web" running "$SILO/web.qcow2"
+    echo 192.168.7.2 > "$MOCK_STATE/dominios/${USUARIO}-web/ip"
+    echo 192.168.7.2 > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --dry-run server1 192.168.7.2
+    assert_failure 42
+    assert_output --partial "La IP '192.168.7.2' la tiene tu máquina '${USUARIO}-web'"
+    assert_output --partial "$SCRIPT --eliminar web"
+    refute_output --partial "Elige otra IP"
+    # La de otro alumno (sus discos no están en tu silo) no se nombra
+    definir_dominio otro-server9 running /home/otro/imagenesMV/server9.qcow2
+    echo 192.168.7.30 > "$MOCK_STATE/dominios/otro-server9/ip"
+    echo 192.168.7.30 > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --dry-run server1 192.168.7.30
+    assert_failure 42
+    assert_output --partial "Algo responde ya en la IP '192.168.7.30'"
+    refute_output --partial "otro-server9"
+}
+
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {
     run bash "$SCRIPT" server1
     assert_success

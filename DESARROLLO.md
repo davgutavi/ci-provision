@@ -178,6 +178,11 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   la recibe igual, y el resumen lo marca.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
+- Una IP fija que responde a `ping` se atribuye a una máquina con la tabla ARP
+  del servidor (`dominio_con_ip`, con `virsh domifaddr --source arp`), porque
+  las máquinas hechas a mano no tienen ficheros cloud-init en el silo ni tienen
+  por qué llevar el agente de QEMU. Si es la que `--limpiar` va a rehacer, la
+  IP vale; si es otra máquina del alumno, el error 42 la nombra.
 - Con `--cloud-init`, virt-install arranca la máquina con una definición "de
   instalación" con `on_reboot=destroy` (la persistente tiene `restart`) y
   espera estar presente en el primer reinicio para volver a arrancarla. Con

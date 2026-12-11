@@ -425,10 +425,39 @@ normalizar_ip() {   # IP
     int_to_ip "$(ip_to_int "$1")"
 }
 
+# La orden --eliminar para una máquina del alumno, con su prefijo si no es el usuario
+orden_eliminar() {   # DOMINIO
+    if [[ "$1" == "${USUARIO}-"* ]]; then
+        echo "$0 --eliminar ${1#"${USUARIO}-"}"
+    else
+        echo "$0 --prefijo ${1%%-*} --eliminar ${1#*-}"
+    fi
+}
+
+# ¿Qué máquina encendida del alumno responde en esta IP? Tras un ping que ha
+# tenido respuesta, la tabla ARP del servidor relaciona la IP con la tarjeta
+# de red de quien contestó, y 'virsh domifaddr --source arp' la consulta sin
+# necesitar nada dentro de la máquina (las hechas a mano no tienen por qué
+# llevar el agente). Se miran las que se van a rehacer y las que tienen sus
+# discos en el silo; las de otros alumnos, no.
+dominio_con_ip() {   # IP → nombre del dominio, o nada
+    local ip="$1" d lista salida
+    lista="$(virsh list --name 2>/dev/null || true)"
+    while IFS= read -r d; do
+        [[ -n "$d" ]] || continue
+        en_lista "$d" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"} || dominio_en_silo "$d" || continue
+        salida="$(virsh domifaddr "$d" --source arp 2>/dev/null || true)"
+        if grep -qE "[[:space:]]${ip//./\.}/[0-9]+[[:space:]]*$" <<< "$salida"; then
+            echo "$d"
+            return 0
+        fi
+    done <<< "$lista"
+}
+
 # ¿Usa ya otra máquina esta IP? Se mira en los ficheros cloud-init del silo
 # (las máquinas creadas con el script, aunque estén apagadas) y, si hay ping,
 # si algo responde en ella. No cuenta la máquina que se va a rehacer con
-# --limpiar, que es la que tiene esa IP.
+# --limpiar, que es la que tiene esa IP, la haya creado el script o no.
 comprobar_ip_en_uso() {   # IP DOMINIO_QUE_LA_RECIBIRÁ
     local ip="$1" vm="$2" f dir dom orden propia=false
     for f in "$SILO_DIR"/cloudinit-*/cip-net.yaml; do
@@ -441,11 +470,7 @@ comprobar_ip_en_uso() {   # IP DOMINIO_QUE_LA_RECIBIRÁ
         if en_lista "$dom" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"}; then
             propia=true
         elif virsh dominfo "$dom" >/dev/null 2>&1; then
-            if [[ "$dom" == "${USUARIO}-"* ]]; then
-                orden="$0 --eliminar ${dom#"${USUARIO}-"}"
-            else
-                orden="$0 --prefijo ${dom%%-*} --eliminar ${dom#*-}"
-            fi
+            orden="$(orden_eliminar "$dom")"
             if $EXAMEN; then
                 # Las IPs de la infraestructura son fijas: no se propone otra
                 error 42 "La IP '$ip', que es la de '$vm', ya la tiene asignada tu máquina '$dom'.
@@ -459,6 +484,15 @@ $(free_ip_blocks)"
         fi
     done
     if ! $propia && command -v ping >/dev/null 2>&1 && ping -c1 -W1 "$ip" >/dev/null 2>&1; then
+        dom="$(dominio_con_ip "$ip")"
+        if [[ -n "$dom" ]] && en_lista "$dom" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"}; then
+            # Responde la máquina que se va a rehacer: --limpiar la elimina después
+            return 0
+        elif [[ -n "$dom" ]]; then
+            error 42 "La IP '$ip' la tiene tu máquina '$dom', que está encendida. Si se la asignas
+también a '$vm', ninguna de las dos funcionará bien. Elimina antes esa máquina y repite la orden:
+  $(orden_eliminar "$dom")"
+        fi
         if $EXAMEN; then
             # Suelen ser los nodos del boletín hechos a mano y encendidos: otra
             # IP cambiaría las del control
