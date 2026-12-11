@@ -181,6 +181,13 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   la recibe igual, y el resumen lo marca.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
+- Dos ejecuciones a la vez. El deshacer solo elimina lo que ha creado la suya:
+  cada disco se reserva al empezar `crear_maquina`, antes de los ficheros
+  cloud-init, creándolo vacío con `set -C` (falla si ya existe: error 21);
+  `crear_dominio` no anota un nombre que ya existe; y `revertir_cambios` no
+  toca un dominio anotado cuyos discos no están en el silo (otro alumno con el
+  mismo `--prefijo`). No hay bloqueo por silo: el mismo alumno, desde dos
+  sesiones, puede eliminar con `--limpiar` lo que la otra está creando.
 - Una IP fija que responde a `ping` se atribuye a una máquina con la tabla ARP
   del servidor (`dominio_con_ip`): la MAC que da `ip neigh show IP` se busca en
   `virsh domiflist` de cada máquina, porque las hechas a mano no tienen ficheros

@@ -1,9 +1,22 @@
 ########################################
 # Creación de discos
 #
-# Todos los discos los crea el script; los registra en DISCOS_CREADOS antes
-# de crearlos, para que se eliminen si la ejecución falla a medias.
+# Todos los discos los crea el script, sobre un fichero que antes ha reservado
+# (reservar_disco) y anotado en DISCOS_CREADOS, para que se eliminen si la
+# ejecución falla a medias.
 ########################################
+
+# Reserva el fichero de un disco: lo crea vacío solo si no existe ('set -C'
+# abre con O_EXCL), así que dos ejecuciones a la vez nunca se quedan con el
+# mismo, y el deshacer solo borra lo que ha reservado esta.
+reservar_disco() {   # RUTA
+    if ! ( set -C; : > "$1" ) 2>/dev/null; then
+        error 21 "El disco '$1' acaba de aparecer: otra ejecución del script lo está creando a la vez.
+No se ha tocado. Espera a que termine y comprueba lo que tienes con:
+  $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+    fi
+    DISCOS_CREADOS+=( "$1" )
+}
 
 # Copia COW de una imagen que está en el mismo directorio del silo.
 # El respaldo se referencia con ruta relativa, como hace el manual, para que
@@ -14,7 +27,6 @@ crear_disco_cow() {
     local dir
     dir="$(dirname "$ruta")"
 
-    DISCOS_CREADOS+=( "$ruta" )
     (
         cd "$dir" && \
         qemu-img create -f qcow2 -b "$(basename "$base")" -F qcow2 "$(basename "$ruta")" "$tam" >/dev/null
@@ -28,7 +40,6 @@ crear_disco_cow() {
 crear_disco_copia() {
     local ruta="$1" origen="$2" tam="$3" vs
 
-    DISCOS_CREADOS+=( "$ruta" )
     cp "$origen" "$ruta"
     chmod u+w "$ruta"
 
@@ -63,7 +74,6 @@ origen_disco_principal() {   # IMAGEN
 crear_disco_vacio() {
     local ruta="$1" tam="$2"
 
-    DISCOS_CREADOS+=( "$ruta" )
     qemu-img create -f qcow2 "$ruta" "$tam" >/dev/null
 }
 

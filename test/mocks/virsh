@@ -35,6 +35,10 @@
 #                            cada dominio falla sin expulsar; los siguientes, normal
 #   MOCK_SNAPSHOT_FALLA=1    'virsh snapshot-create-as' falla
 #   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
+#   MOCK_UNDEFINE_CREA=RUTA  tras el primer 'virsh undefine', otra ejecución crea ese
+#                            fichero (con el texto "ajeno")
+#   MOCK_UNDEFINE_DEFINE="DOMINIO:DISCO"  tras el primer 'virsh undefine', otra
+#                            ejecución define ese dominio, encendido, con ese disco
 #
 # 'domiflist' da una sola interfaz, con una MAC fija para cada nombre de dominio
 # (la misma que pone el ip simulado en la tabla ARP).
@@ -196,6 +200,17 @@ case "$cmd" in
         fi
         rm -rf "$(dom_dir "$1")"
         echo "Domain '$1' has been undefined"
+        if [[ ! -e "$S/undefine_otra_hecha" ]]; then
+            touch "$S/undefine_otra_hecha"
+            if [[ -n "${MOCK_UNDEFINE_CREA:-}" ]]; then
+                echo ajeno > "$MOCK_UNDEFINE_CREA"
+            fi
+            if [[ -n "${MOCK_UNDEFINE_DEFINE:-}" ]]; then
+                mkdir -p "$(dom_dir "${MOCK_UNDEFINE_DEFINE%%:*}")"
+                echo running > "$(dom_dir "${MOCK_UNDEFINE_DEFINE%%:*}")/estado"
+                echo "${MOCK_UNDEFINE_DEFINE#*:}" > "$(dom_dir "${MOCK_UNDEFINE_DEFINE%%:*}")/discos"
+            fi
+        fi
         exit 0 ;;
 
     snapshot-create-as)

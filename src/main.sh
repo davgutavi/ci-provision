@@ -220,6 +220,12 @@ revertir_cambios() {
         # Se registra antes de lanzar virt-install: puede que no llegara a definirlo
         rc=0
         virsh dominfo "$dominio" >/dev/null 2>&1 || rc=$?
+        if (( rc == 0 )) && ! dominio_en_silo "$dominio"; then
+            # Otro alumno con el mismo prefijo lo ha definido entre la
+            # comprobación y virt-install: es suyo
+            echo "  - dominio '$dominio': no lo ha creado esta ejecución (sus discos no están en tu silo); no se toca" >&2
+            continue
+        fi
         if (( rc == 0 )); then
             # Falla si ya estaba apagada, y eso no importa: solo cuenta si la
             # ha cortado una señal
@@ -927,8 +933,11 @@ imprimir_comando() {
 crear_dominio() {
     local nombre="$1"
     # Se registra ANTES de lanzarlo: si virt-install define el dominio y luego
-    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo
-    DOMINIOS_CREADOS+=( "$nombre" )
+    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo. Salvo si ya
+    # existe: lo ha definido otra ejecución, y virt-install fallará por el nombre.
+    if ! virsh dominfo "$nombre" >/dev/null 2>&1; then
+        DOMINIOS_CREADOS+=( "$nombre" )
+    fi
     "${VIRT_INSTALL_CMD[@]}"
 }
 
@@ -1091,6 +1100,12 @@ crear_maquina() {
     local -a extras=( "$@" )
     local d
 
+    # Los discos, lo primero: si otra ejecución los está creando a la vez, se
+    # para aquí, sin tocar sus ficheros cloud-init (generar_cloudinit los rehace)
+    reservar_disco "$disco"
+    for d in ${extras[@]+"${extras[@]}"}; do
+        reservar_disco "$d"
+    done
     generar_cloudinit "$vm" "$host" "$ip" "$modo"
     construir_comando "$vm" "$RAM_MB" "$VCPUS" "$disco" ${extras[@]+"${extras[@]}"}
 

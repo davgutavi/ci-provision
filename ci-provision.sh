@@ -1607,9 +1607,22 @@ EOF
 ########################################
 # Creación de discos
 #
-# Todos los discos los crea el script; los registra en DISCOS_CREADOS antes
-# de crearlos, para que se eliminen si la ejecución falla a medias.
+# Todos los discos los crea el script, sobre un fichero que antes ha reservado
+# (reservar_disco) y anotado en DISCOS_CREADOS, para que se eliminen si la
+# ejecución falla a medias.
 ########################################
+
+# Reserva el fichero de un disco: lo crea vacío solo si no existe ('set -C'
+# abre con O_EXCL), así que dos ejecuciones a la vez nunca se quedan con el
+# mismo, y el deshacer solo borra lo que ha reservado esta.
+reservar_disco() {   # RUTA
+    if ! ( set -C; : > "$1" ) 2>/dev/null; then
+        error 21 "El disco '$1' acaba de aparecer: otra ejecución del script lo está creando a la vez.
+No se ha tocado. Espera a que termine y comprueba lo que tienes con:
+  $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+    fi
+    DISCOS_CREADOS+=( "$1" )
+}
 
 # Copia COW de una imagen que está en el mismo directorio del silo.
 # El respaldo se referencia con ruta relativa, como hace el manual, para que
@@ -1620,7 +1633,6 @@ crear_disco_cow() {
     local dir
     dir="$(dirname "$ruta")"
 
-    DISCOS_CREADOS+=( "$ruta" )
     (
         cd "$dir" && \
         qemu-img create -f qcow2 -b "$(basename "$base")" -F qcow2 "$(basename "$ruta")" "$tam" >/dev/null
@@ -1634,7 +1646,6 @@ crear_disco_cow() {
 crear_disco_copia() {
     local ruta="$1" origen="$2" tam="$3" vs
 
-    DISCOS_CREADOS+=( "$ruta" )
     cp "$origen" "$ruta"
     chmod u+w "$ruta"
 
@@ -1669,7 +1680,6 @@ origen_disco_principal() {   # IMAGEN
 crear_disco_vacio() {
     local ruta="$1" tam="$2"
 
-    DISCOS_CREADOS+=( "$ruta" )
     qemu-img create -f qcow2 "$ruta" "$tam" >/dev/null
 }
 
@@ -3558,6 +3568,12 @@ revertir_cambios() {
         # Se registra antes de lanzar virt-install: puede que no llegara a definirlo
         rc=0
         virsh dominfo "$dominio" >/dev/null 2>&1 || rc=$?
+        if (( rc == 0 )) && ! dominio_en_silo "$dominio"; then
+            # Otro alumno con el mismo prefijo lo ha definido entre la
+            # comprobación y virt-install: es suyo
+            echo "  - dominio '$dominio': no lo ha creado esta ejecución (sus discos no están en tu silo); no se toca" >&2
+            continue
+        fi
         if (( rc == 0 )); then
             # Falla si ya estaba apagada, y eso no importa: solo cuenta si la
             # ha cortado una señal
@@ -4265,8 +4281,11 @@ imprimir_comando() {
 crear_dominio() {
     local nombre="$1"
     # Se registra ANTES de lanzarlo: si virt-install define el dominio y luego
-    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo
-    DOMINIOS_CREADOS+=( "$nombre" )
+    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo. Salvo si ya
+    # existe: lo ha definido otra ejecución, y virt-install fallará por el nombre.
+    if ! virsh dominfo "$nombre" >/dev/null 2>&1; then
+        DOMINIOS_CREADOS+=( "$nombre" )
+    fi
     "${VIRT_INSTALL_CMD[@]}"
 }
 
@@ -4429,6 +4448,12 @@ crear_maquina() {
     local -a extras=( "$@" )
     local d
 
+    # Los discos, lo primero: si otra ejecución los está creando a la vez, se
+    # para aquí, sin tocar sus ficheros cloud-init (generar_cloudinit los rehace)
+    reservar_disco "$disco"
+    for d in ${extras[@]+"${extras[@]}"}; do
+        reservar_disco "$d"
+    done
     generar_cloudinit "$vm" "$host" "$ip" "$modo"
     construir_comando "$vm" "$RAM_MB" "$VCPUS" "$disco" ${extras[@]+"${extras[@]}"}
 

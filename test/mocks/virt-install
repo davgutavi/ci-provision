@@ -8,6 +8,8 @@
 #   MOCK_ISO_PERSISTENTE=1           la ISO de cloud-init queda también en la definición persistente
 #   MOCK_VIRT_INSTALL_CTRL_C=1       define el dominio y manda SIGINT al script que lo ha lanzado
 #   MOCK_VIRT_INSTALL_SENAL=SEÑAL    igual, con la señal que se diga (INT, TERM o HUP)
+#   MOCK_VIRT_INSTALL_YA_EN_USO_DE=DISCO  otra ejecución define el dominio (encendido,
+#                                    con ese disco) justo antes, y este falla: nombre en uso
 
 S="${MOCK_STATE:?MOCK_STATE no definido}"
 mkdir -p "$S/dominios"
@@ -54,6 +56,12 @@ done
 if [[ -z "$nombre" ]]; then
     echo "ERROR    falta --name" >&2
     exit 1
+fi
+
+if [[ -n "${MOCK_VIRT_INSTALL_YA_EN_USO_DE:-}" ]]; then
+    mkdir -p "$S/dominios/$nombre"
+    echo running > "$S/dominios/$nombre/estado"
+    echo "$MOCK_VIRT_INSTALL_YA_EN_USO_DE" > "$S/dominios/$nombre/discos"
 fi
 
 if [[ -d "$S/dominios/$nombre" ]]; then
