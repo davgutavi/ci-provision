@@ -27,9 +27,6 @@
 #                            colgada 30 s (avisa creando $MOCK_STATE/colgado) y luego sigue
 #   MOCK_EJECT_NUNCA=1       'change-media --eject' nunca consigue expulsar la ISO
 #   MOCK_VARIAS_IFACES=1     domifaddr muestra además una interfaz secundaria sin IPv4
-#
-# 'domifaddr --source arp' imita la tabla ARP del servidor: da la IP del dominio
-# (encendido) solo si está en ping_responde, es decir, si ha contestado a un ping.
 #   MOCK_SHUTDOWN_NUNCA_DESDE="DOMINIO:N"  desde su N-ésimo 'virsh shutdown', ese
 #                            dominio ya no se apaga
 #   MOCK_CI_RESULT_DE="DOMINIO:ESTADO"  como MOCK_CI_RESULT, solo para ese dominio
@@ -38,6 +35,9 @@
 #                            cada dominio falla sin expulsar; los siguientes, normal
 #   MOCK_SNAPSHOT_FALLA=1    'virsh snapshot-create-as' falla
 #   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
+#
+# 'domifaddr --source arp' imita la tabla ARP del servidor: da la IP del dominio
+# (encendido) solo si está en ping_responde, es decir, si ha contestado a un ping.
 #
 # Instantáneas (snapshot-create-as): dominios/NOMBRE/instantanea-INST guarda el
 # estado del dominio al tomarla. Como libvirt, undefine falla si el dominio

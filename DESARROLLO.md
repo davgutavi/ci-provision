@@ -61,9 +61,11 @@ de perl) y `ssh-keygen`. Si falta algo, la suite lo dice al empezar.
 En el silo de mentira están ya las dos imágenes cloud (pequeñas), y en un
 directorio compartido de mentira (`CI_PROVISION_DIR_COMPARTIDO`) una
 `ubuntu-base.qcow2` de 64G vacía. También hay mocks de `ping` (responde a las IPs de
-`$MOCK_STATE/ping_responde`) y de las sumas de las descargas, y la función
-`definir_dominio` de `test/helpers.bash` crea máquinas "ajenas" (hechas a mano,
-de otro usuario) para probar que el script no las toca.
+`$MOCK_STATE/ping_responde`, y el `virsh` simulado da por `domifaddr --source arp`
+la IP de una máquina encendida solo si está en esa lista, como la tabla ARP) y de
+las sumas de las descargas. La función `definir_dominio` de `test/helpers.bash`
+crea máquinas que no ha creado el script (hechas a mano, o de otro usuario): para
+probar que no las toca o, con `--limpiar`, que rehace las del alumno.
 
 Variables de entorno que lee el script (solo para pruebas y desarrollo; todas
 con el prefijo `CI_PROVISION_` para no recoger por accidente las de un alumno):
@@ -182,7 +184,8 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   del servidor (`dominio_con_ip`, con `virsh domifaddr --source arp`), porque
   las máquinas hechas a mano no tienen ficheros cloud-init en el silo ni tienen
   por qué llevar el agente de QEMU. Si es la que `--limpiar` va a rehacer, la
-  IP vale; si es otra máquina del alumno, el error 42 la nombra.
+  IP vale; si es otra máquina del alumno, el error 42 la nombra. Pendiente de
+  confirmar en los servidores (11-dic-2026): lo comprueba la fase `b`.
 - Con `--cloud-init`, virt-install arranca la máquina con una definición "de
   instalación" con `on_reboot=destroy` (la persistente tiene `restart`) y
   espera estar presente en el primer reinicio para volver a arrancarla. Con

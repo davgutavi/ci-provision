@@ -422,12 +422,16 @@ normalizar_ip() {   # IP
     int_to_ip "$(ip_to_int "$1")"
 }
 
-# La orden --eliminar para una máquina del alumno, con su prefijo si no es el usuario
+# La orden para eliminar una máquina del alumno: --eliminar, con su prefijo si
+# no es el usuario. Un nombre sin guion no tiene prefijo con que nombrarlo, y
+# --eliminar no lo alcanza: entonces, con virsh.
 orden_eliminar() {   # DOMINIO
     if [[ "$1" == "${USUARIO}-"* ]]; then
         echo "$0 --eliminar ${1#"${USUARIO}-"}"
-    else
+    elif [[ "$1" == ?*-?* ]]; then
         echo "$0 --prefijo ${1%%-*} --eliminar ${1#*-}"
+    else
+        echo "virsh destroy $1; virsh undefine $1 --snapshots-metadata"
     fi
 }
 
@@ -435,20 +439,33 @@ orden_eliminar() {   # DOMINIO
 # tenido respuesta, la tabla ARP del servidor relaciona la IP con la tarjeta
 # de red de quien contestó, y 'virsh domifaddr --source arp' la consulta sin
 # necesitar nada dentro de la máquina (las hechas a mano no tienen por qué
-# llevar el agente). Se miran las que se van a rehacer y las que tienen sus
-# discos en el silo; las de otros alumnos, no.
+# llevar el agente). Primero, las que se van a rehacer (el caso habitual);
+# después, las demás encendidas que tienen sus discos en el silo. Las de otros
+# alumnos, no.
 dominio_con_ip() {   # IP → nombre del dominio, o nada
-    local ip="$1" d lista salida
+    local ip="$1" d lista
+    for d in ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"}; do
+        if tiene_ip_segun_arp "$d" "$ip"; then
+            echo "$d"
+            return 0
+        fi
+    done
     lista="$(virsh list --name 2>/dev/null || true)"
     while IFS= read -r d; do
         [[ -n "$d" ]] || continue
-        en_lista "$d" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"} || dominio_en_silo "$d" || continue
-        salida="$(virsh domifaddr "$d" --source arp 2>/dev/null || true)"
-        if grep -qE "[[:space:]]${ip//./\.}/[0-9]+[[:space:]]*$" <<< "$salida"; then
+        en_lista "$d" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"} && continue
+        dominio_en_silo "$d" || continue
+        if tiene_ip_segun_arp "$d" "$ip"; then
             echo "$d"
             return 0
         fi
     done <<< "$lista"
+}
+
+tiene_ip_segun_arp() {   # DOMINIO IP
+    local salida
+    salida="$(virsh domifaddr "$1" --source arp 2>/dev/null || true)"
+    grep -qE "[[:space:]]${2//./\.}/[0-9]+[[:space:]]*$" <<< "$salida"
 }
 
 # ¿Usa ya otra máquina esta IP? Se mira en los ficheros cloud-init del silo
@@ -491,14 +508,15 @@ también a '$vm', ninguna de las dos funcionará bien. Elimina antes esa máquin
   $(orden_eliminar "$dom")"
         fi
         if $EXAMEN; then
-            # Suelen ser los nodos del boletín hechos a mano y encendidos: otra
-            # IP cambiaría las del control
+            # No es ninguna máquina del alumno con sus discos en el silo (esas ya
+            # se han identificado): otra IP cambiaría las del control
             orden="$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }"
-            error 42 "Algo responde ya en la IP '$ip', que es la de '$vm': casi seguro, una máquina tuya
-hecha a mano. Mira cuál es, elimínala con sus discos y repite la orden:
+            error 42 "Algo responde ya en la IP '$ip', que es la de '$vm', y no es ninguna de las máquinas
+de tu silo. Si es una máquina tuya hecha a mano, búscala, elimínala y repite la orden:
   ${orden}--listar
   ${orden}--eliminar MAQUINA [MAQUINA...]
-Si no sale ahí, búscala con: virsh list --all"
+Si no sale ahí, búscala con: virsh list --all (y elimínala con virsh destroy y virsh undefine).
+Si no es tuya o no estás seguro, avisa a tu profesor."
         fi
         error 42 "Algo responde ya en la IP '$ip' (otra máquina de tu red virtual, o creada a mano).
 Si se la asignas también a '$vm', ninguna de las dos funcionará bien. Elige otra IP.

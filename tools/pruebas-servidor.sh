@@ -386,12 +386,19 @@ fase_b() {
         # ficheros cloud-init (se apartan un momento). --limpiar tiene que
         # reconocerla por la tabla ARP del servidor y no dar el error 42.
         comprueba "tras un ping, 'virsh domifaddr --source arp' da la IP fija" bash -c "ping -c1 -W1 $IP_LIBRE >/dev/null; virsh domifaddr $d --source arp | grep -q ' $IP_LIBRE/'"
-        mv "$SILO/cloudinit-$d" "$SILO/cloudinit-$d.apartado"
-        salida="$(ejecutar_script --dry-run --limpiar --extra-disks pruebas1 "$IP_LIBRE" 2>&1)"; rc=$?
-        echo "$salida" >> "$LOG"
-        mv "$SILO/cloudinit-$d.apartado" "$SILO/cloudinit-$d"
-        [[ $rc == 0 ]] && ok "--limpiar acepta la IP de la máquina que rehace, sin sus ficheros cloud-init" \
-            || { ko "código $rc con la máquina sin ficheros cloud-init"; echo "$salida" | tail -8 | sed 's/^/    | /'; }
+        if [[ ! -d "$SILO/cloudinit-$d" ]]; then
+            ko "no está $SILO/cloudinit-$d: no se puede probar --limpiar sin los ficheros cloud-init"
+        else
+            mv "$SILO/cloudinit-$d" "$SILO/cloudinit-$d.apartado"
+            salida="$(ejecutar_script --dry-run --limpiar --extra-disks pruebas1 "$IP_LIBRE" 2>&1)"; rc=$?
+            echo "$salida" >> "$LOG"
+            mv "$SILO/cloudinit-$d.apartado" "$SILO/cloudinit-$d"
+            if [[ $rc == 0 ]]; then
+                ok "--limpiar acepta la IP de la máquina que rehace, sin sus ficheros cloud-init"
+            else
+                ko "código $rc con la máquina sin ficheros cloud-init"; echo "$salida" | tail -8 | sed 's/^/    | /'
+            fi
+        fi
     fi
 
     # ---------- B3: --ssh-pass, --no-root y --no-virt-viewer ----------

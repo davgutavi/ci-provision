@@ -2000,6 +2000,21 @@ PY
     assert_output --partial "La IP '192.168.7.2' la tiene tu máquina '${USUARIO}-web'"
     assert_output --partial "$SCRIPT --eliminar web"
     refute_output --partial "Elige otra IP"
+    # Con otro prefijo, y con un nombre sin guion, que --eliminar no alcanza
+    rm -rf "$MOCK_STATE/dominios/${USUARIO}-web"
+    definir_dominio demo-web running "$SILO/web.qcow2"
+    echo 192.168.7.2 > "$MOCK_STATE/dominios/demo-web/ip"
+    run bash "$SCRIPT" --dry-run server1 192.168.7.2
+    assert_failure 42
+    assert_output --partial "$SCRIPT --prefijo demo --eliminar web"
+    rm -rf "$MOCK_STATE/dominios/demo-web"
+    definir_dominio web running "$SILO/web.qcow2"
+    echo 192.168.7.2 > "$MOCK_STATE/dominios/web/ip"
+    run bash "$SCRIPT" --dry-run server1 192.168.7.2
+    assert_failure 42
+    assert_output --partial "La IP '192.168.7.2' la tiene tu máquina 'web'"
+    assert_output --partial "virsh destroy web; virsh undefine web --snapshots-metadata"
+    refute_output --partial "--eliminar web"
     # La de otro alumno (sus discos no están en tu silo) no se nombra
     definir_dominio otro-server9 running /home/otro/imagenesMV/server9.qcow2
     echo 192.168.7.30 > "$MOCK_STATE/dominios/otro-server9/ip"
@@ -2008,6 +2023,40 @@ PY
     assert_failure 42
     assert_output --partial "Algo responde ya en la IP '192.168.7.30'"
     refute_output --partial "otro-server9"
+}
+
+@test "con --limpiar, la máquina que se rehace no cubre otra IP que empiece igual (.20 no es .2)" {
+    qemu-img create -q -f qcow2 "$SILO/server1.qcow2" 1G
+    definir_dominio "${USUARIO}-server1" running "$SILO/server1.qcow2"
+    echo 192.168.7.20 > "$MOCK_STATE/dominios/${USUARIO}-server1/ip"
+    printf '192.168.7.2\n192.168.7.20\n' > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --si --limpiar server1 192.168.7.2 </dev/null
+    assert_failure 42
+    assert_output --partial "Algo responde ya en la IP '192.168.7.2'"
+    [[ -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+}
+
+@test "--examen-glusterfs rehace los nodos hechos a mano que responden en su IP; si responde otra cosa, error 42" {
+    # Algo que no es de tu silo en la .12: error 42, sin tocar nada
+    echo 192.168.7.12 > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 42
+    assert_output --partial "Algo responde ya en la IP '192.168.7.12', que es la de '${USUARIO}-server3', y no es ninguna de las máquinas"
+    assert_output --partial "avisa a tu profesor"
+    [ -z "$(ls "$MOCK_STATE/dominios")" ]
+
+    # server2 hecho a mano, encendido en la .11, con su disco en el silo
+    qemu-img create -q -f qcow2 "$SILO/server2.qcow2" 1G
+    definir_dominio "${USUARIO}-server2" running "$SILO/server2.qcow2"
+    echo 192.168.7.11 > "$MOCK_STATE/dominios/${USUARIO}-server2/ip"
+    echo 192.168.7.11 > "$MOCK_STATE/ping_responde"
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    refute_output --partial "Algo responde ya"
+    assert_output --partial "--examen-glusterfs: se van a eliminar estos elementos"
+    assert_output --partial "${USUARIO}-server2"
+    # Lo ha vuelto a crear el script
+    [[ -d "$SILO/cloudinit-${USUARIO}-server2" ]]
 }
 
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {
