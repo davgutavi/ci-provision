@@ -61,6 +61,13 @@ ko()     { KO=$(( KO + 1 )); printf '  %s✘%s %s\n' "$R" "$N" "$*"; }
 info()   { printf '  · %s\n' "$*"; }
 
 # comprueba DESCRIPCION COMANDO...   (éxito = ok)
+# ¿Da la tabla ARP del servidor, para la IP, la MAC de la máquina?
+arp_da_mac() {   # DOMINIO IP
+    local mac
+    mac="$(virsh domiflist "$1" | awk 'NR > 2 && $NF ~ /:/ { print tolower($NF); exit }')"
+    [[ -n "$mac" ]] && ip neigh show "$2" | grep -qi "lladdr $mac"
+}
+
 comprueba() {
     local desc="$1"; shift
     if "$@" >>"$LOG" 2>&1; then ok "$desc"; else ko "$desc"; fi
@@ -385,7 +392,8 @@ fase_b() {
         # Como una máquina hecha a mano: encendida en su IP fija y sin sus
         # ficheros cloud-init (se apartan un momento). --limpiar tiene que
         # reconocerla por la tabla ARP del servidor y no dar el error 42.
-        comprueba "tras un ping, 'virsh domifaddr --source arp' da la IP fija" bash -c "ping -c1 -W1 $IP_LIBRE >/dev/null; virsh domifaddr $d --source arp | grep -q ' $IP_LIBRE/'"
+        ping -c1 -W1 "$IP_LIBRE" >/dev/null 2>&1
+        comprueba "tras un ping, 'ip neigh' da para la IP fija la MAC de la máquina" arp_da_mac "$d" "$IP_LIBRE"
         if [[ ! -d "$SILO/cloudinit-$d" ]]; then
             ko "no está $SILO/cloudinit-$d: no se puede probar --limpiar sin los ficheros cloud-init"
         else

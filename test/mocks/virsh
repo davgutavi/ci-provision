@@ -36,8 +36,8 @@
 #   MOCK_SNAPSHOT_FALLA=1    'virsh snapshot-create-as' falla
 #   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
 #
-# 'domifaddr --source arp' imita la tabla ARP del servidor: da la IP del dominio
-# (encendido) solo si está en ping_responde, es decir, si ha contestado a un ping.
+# 'domiflist' da una sola interfaz, con una MAC fija para cada nombre de dominio
+# (la misma que pone el ip simulado en la tabla ARP).
 #
 # Instantáneas (snapshot-create-as): dominios/NOMBRE/instantanea-INST guarda el
 # estado del dominio al tomarla. Como libvirt, undefine falla si el dominio
@@ -209,23 +209,20 @@ case "$cmd" in
         echo "Domain snapshot $2 created"
         exit 0 ;;
 
+    domiflist)
+        existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+        source "$(dirname "$0")/mac-comun"
+        printf ' Interface   Type      Source          Model    MAC\n'
+        printf -- '-------------------------------------------------------------------\n'
+        printf ' vnet0       network   red-simulada    virtio   %s\n' "$(mac_de "$1")"
+        exit 0 ;;
+
     domifaddr)
         vm="$1"
         existe_dominio "$vm" || { echo "error: failed to get domain '$vm'" >&2; exit 1; }
         if [[ "$(cat "$(dom_dir "$vm")/estado")" != "running" ]]; then
             echo "error: Requested operation is not valid: domain is not running" >&2
             exit 1
-        fi
-        if [[ "${2:-} ${3:-}" == "--source arp" ]]; then
-            # La tabla ARP del servidor: solo conoce la IP de la máquina si ha
-            # contestado a un ping (si está en ping_responde)
-            ip="$(cat "$(dom_dir "$vm")/ip")"
-            printf ' Name       MAC address          Protocol     Address\n'
-            printf -- '-------------------------------------------------------------------------------\n'
-            if [[ -f "$S/ping_responde" ]] && grep -qxF "$ip" "$S/ping_responde"; then
-                printf ' vnet0      52:54:00:aa:bb:cc    ipv4         %s/0\n' "$ip"
-            fi
-            exit 0
         fi
         n="$(contador "$vm" llamadas_agente)"
         if (( n <= ${MOCK_AGENT_DELAY:-0} )); then

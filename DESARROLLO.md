@@ -61,8 +61,9 @@ de perl) y `ssh-keygen`. Si falta algo, la suite lo dice al empezar.
 En el silo de mentira están ya las dos imágenes cloud (pequeñas), y en un
 directorio compartido de mentira (`CI_PROVISION_DIR_COMPARTIDO`) una
 `ubuntu-base.qcow2` de 64G vacía. También hay mocks de `ping` (responde a las IPs de
-`$MOCK_STATE/ping_responde`, y el `virsh` simulado da por `domifaddr --source arp`
-la IP de una máquina encendida solo si está en esa lista, como la tabla ARP) y de
+`$MOCK_STATE/ping_responde`, y el `ip neigh show` simulado, la tabla ARP, da
+para esas IPs la MAC de la máquina encendida que la tiene, la misma que da
+`virsh domiflist`, o una que no es de ninguna máquina) y de
 las sumas de las descargas. La función `definir_dominio` de `test/helpers.bash`
 crea máquinas que no ha creado el script (hechas a mano, o de otro usuario): para
 probar que no las toca o, con `--limpiar`, que rehace las del alumno.
@@ -181,11 +182,15 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
 - Una IP fija que responde a `ping` se atribuye a una máquina con la tabla ARP
-  del servidor (`dominio_con_ip`, con `virsh domifaddr --source arp`), porque
-  las máquinas hechas a mano no tienen ficheros cloud-init en el silo ni tienen
-  por qué llevar el agente de QEMU. Si es la que `--limpiar` va a rehacer, la
-  IP vale; si es otra máquina del alumno, el error 42 la nombra. Pendiente de
-  confirmar en los servidores (11-dic-2026): lo comprueba la fase `b`.
+  del servidor (`dominio_con_ip`): la MAC que da `ip neigh show IP` se busca en
+  `virsh domiflist` de cada máquina, porque las hechas a mano no tienen ficheros
+  cloud-init en el silo ni tienen por qué llevar el agente de QEMU. Si es la que
+  `--limpiar` va a rehacer, la IP vale; si es otra máquina del alumno, el error
+  42 la nombra.
+- En los servidores (libvirt 8.0), `virsh domifaddr --source arp` y
+  `--source lease` vuelven vacíos con una IP fija, aunque la tabla ARP del
+  servidor tenga la IP con la MAC de la máquina (11-dic-2026). Para la IP de
+  una máquina, `--source agent`; sin el agente, `ip neigh` y `virsh domiflist`.
 - Con `--cloud-init`, virt-install arranca la máquina con una definición "de
   instalación" con `on_reboot=destroy` (la persistente tiene `restart`) y
   espera estar presente en el primer reinicio para volver a arrancarla. Con

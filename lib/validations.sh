@@ -435,17 +435,20 @@ orden_eliminar() {   # DOMINIO
     fi
 }
 
-# ¿Qué máquina encendida del alumno responde en esta IP? Tras un ping que ha
-# tenido respuesta, la tabla ARP del servidor relaciona la IP con la tarjeta
-# de red de quien contestó, y 'virsh domifaddr --source arp' la consulta sin
-# necesitar nada dentro de la máquina (las hechas a mano no tienen por qué
-# llevar el agente). Primero, las que se van a rehacer (el caso habitual);
-# después, las demás encendidas que tienen sus discos en el silo. Las de otros
-# alumnos, no.
+# ¿Qué máquina del alumno responde en esta IP? Tras un ping que ha tenido
+# respuesta, la tabla ARP del servidor ('ip neigh') relaciona la IP con la MAC
+# de quien contestó, y 'virsh domiflist' da la MAC de cada máquina: no hace
+# falta nada dentro de ella (las hechas a mano no tienen por qué llevar el
+# agente). 'virsh domifaddr --source arp' debería hacer lo mismo, pero en los
+# servidores de la asignatura vuelve vacío. Primero, las que se van a rehacer
+# (el caso habitual); después, las demás encendidas que tienen sus discos en el
+# silo. Las de otros alumnos, no.
 dominio_con_ip() {   # IP → nombre del dominio, o nada
-    local ip="$1" d lista
+    local ip="$1" d lista macs
+    macs="$(macs_de_ip "$ip")"
+    [[ -n "$macs" ]] || return 0
     for d in ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"}; do
-        if tiene_ip_segun_arp "$d" "$ip"; then
+        if tiene_alguna_mac "$d" "$macs"; then
             echo "$d"
             return 0
         fi
@@ -455,17 +458,28 @@ dominio_con_ip() {   # IP → nombre del dominio, o nada
         [[ -n "$d" ]] || continue
         en_lista "$d" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"} && continue
         dominio_en_silo "$d" || continue
-        if tiene_ip_segun_arp "$d" "$ip"; then
+        if tiene_alguna_mac "$d" "$macs"; then
             echo "$d"
             return 0
         fi
     done <<< "$lista"
 }
 
-tiene_ip_segun_arp() {   # DOMINIO IP
-    local salida
-    salida="$(virsh domifaddr "$1" --source arp 2>/dev/null || true)"
-    grep -qE "[[:space:]]${2//./\.}/[0-9]+[[:space:]]*$" <<< "$salida"
+# Las MAC que da la tabla ARP del servidor para la IP, en minúsculas y una por
+# línea. Una entrada sin MAC (FAILED, INCOMPLETE) no da ninguna.
+macs_de_ip() {   # IP
+    command -v ip >/dev/null 2>&1 || return 0
+    { ip neigh show "$1" 2>/dev/null || true; } \
+        | awk '{ for (i = 1; i < NF; i++) if ($i == "lladdr") print tolower($(i + 1)) }'
+}
+
+tiene_alguna_mac() {   # DOMINIO MACS
+    local m propias
+    propias="$(virsh domiflist "$1" 2>/dev/null || true)"
+    while read -r m; do
+        [[ -n "$m" ]] && grep -qiE "[[:space:]]${m}[[:space:]]*$" <<< "$propias" && return 0
+    done <<< "$2"
+    return 1
 }
 
 # ¿Usa ya otra máquina esta IP? Se mira en los ficheros cloud-init del silo
