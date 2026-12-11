@@ -3300,7 +3300,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.1"
+VERSION="3.1.2"
 
 ########################################
 # Configuración general
@@ -3487,11 +3487,26 @@ revertir_cambios() {
     echo >&2
     echo "Deshaciendo lo que se había creado en esta ejecución:" >&2
 
-    local dominio disco
+    local dominio disco rc cortado=false
     for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
         # Se registra antes de lanzar virt-install: puede que no llegara a definirlo
-        virsh dominfo "$dominio" >/dev/null 2>&1 || continue
-        virsh destroy  "$dominio" >/dev/null 2>&1 || true
+        rc=0
+        virsh dominfo "$dominio" >/dev/null 2>&1 || rc=$?
+        if (( rc == 0 )); then
+            # Falla si ya estaba apagada, y eso no importa: solo cuenta si la
+            # ha cortado una señal
+            virsh destroy "$dominio" >/dev/null 2>&1 || rc=$?
+            (( rc > 128 )) || rc=0
+        fi
+        if (( rc > 128 )); then
+            # Un Ctrl+C ha cortado la orden: la máquina puede seguir definida, o
+            # encendida y usando sus discos
+            echo "  - dominio '$dominio': interrumpido antes de eliminarlo; puede seguir definido o encendido" >&2
+            cortado=true
+            continue
+        elif (( rc != 0 )); then
+            continue
+        fi
         if virsh undefine "$dominio" --snapshots-metadata >/dev/null 2>&1; then
             echo "  - dominio '$dominio' eliminado" >&2
         else
@@ -3499,16 +3514,27 @@ revertir_cambios() {
         fi
     done
 
-    for disco in ${DISCOS_CREADOS[@]+"${DISCOS_CREADOS[@]}"}; do
-        [[ -e "$disco" ]] || continue
-        if rm -f "$disco"; then
-            echo "  - disco '$disco' eliminado" >&2
-        fi
-    done
-    local dir
-    for dir in ${DIRS_CREADOS[@]+"${DIRS_CREADOS[@]}"}; do
-        [[ -d "$dir" ]] && rm -rf "$dir" && echo "  - ficheros cloud-init '$dir' eliminados" >&2
-    done
+    if $cortado; then
+        # Sin saber en qué estado ha quedado la máquina, no se borran discos que
+        # podría estar usando. --eliminar lo comprueba todo y lo elimina.
+        local maquinas=()
+        for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
+            maquinas+=( "${dominio#"${PREFIJO_DOMINIO}-"}" )
+        done
+        echo "  Se conservan los discos y los ficheros cloud-init de esta ejecución. Elimínalos con:" >&2
+        echo "    $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--eliminar ${maquinas[*]}" >&2
+    else
+        for disco in ${DISCOS_CREADOS[@]+"${DISCOS_CREADOS[@]}"}; do
+            [[ -e "$disco" ]] || continue
+            if rm -f "$disco"; then
+                echo "  - disco '$disco' eliminado" >&2
+            fi
+        done
+        local dir
+        for dir in ${DIRS_CREADOS[@]+"${DIRS_CREADOS[@]}"}; do
+            [[ -d "$dir" ]] && rm -rf "$dir" && echo "  - ficheros cloud-init '$dir' eliminados" >&2
+        done
+    fi
     if [[ -n "$BASE_CONSERVADA" && -e "$BASE_CONSERVADA" ]]; then
         echo "  - la imagen base $(basename "$BASE_CONSERVADA") ya estaba terminada y se conserva:" >&2
         if $EXAMEN; then
@@ -3530,12 +3556,21 @@ al_salir() {
     # Un fallo aquí dentro (p.ej. un echo con el terminal ya cerrado) no debe
     # impedir que se deshaga lo creado
     set +e
+    # Ni un segundo Ctrl+C ni una tubería rota (un '| tee' al que ha matado el
+    # mismo Ctrl+C): cortarían el deshacer a medias. Lo que queda (eliminar
+    # dominios y ficheros) es corto. Con ':' y no con '' (que se heredaría),
+    # un virsh que se quede colgado sí se puede cortar: se avisa de ese paso y
+    # el deshacer sigue con el resto.
+    trap ':' INT TERM HUP PIPE
 
     if (( code == 0 )); then
         return 0
     fi
 
-    if $INTERRUMPIDO; then
+    if $INTERRUMPIDO && (( code == 141 )); then
+        echo >&2
+        echo "Interrumpido: se ha cerrado la orden que recibía la salida del script (un head, un tee…)." >&2
+    elif $INTERRUMPIDO; then
         echo >&2
         echo "Interrumpido por el usuario." >&2
     elif ! $SALIDA_CONTROLADA; then
@@ -3564,7 +3599,12 @@ al_salir() {
 }
 
 trap al_salir EXIT
-trap 'INTERRUMPIDO=true; exit 130' INT TERM HUP
+# Cada manejador deja ya ignoradas las señales siguientes, para que ninguna
+# llegue entre su 'exit' y el comienzo de al_salir. Una tubería rota (la
+# salida pasada a un 'head' o a un 'tee' que termina) se trata como una
+# interrupción, con su código de siempre (141).
+trap 'trap ":" INT TERM HUP PIPE; INTERRUMPIDO=true; exit 130' INT TERM HUP
+trap 'trap ":" INT TERM HUP PIPE; INTERRUMPIDO=true; exit 141' PIPE
 
 ########################################
 # Función de ayuda

@@ -51,10 +51,16 @@ y ejecuta:
 test_helper/bats-core/bin/bats test/
 ```
 
-Necesitan `qemu-img` y `jq` (en macOS: `brew install qemu jq`). En el silo de
-mentira están ya las dos imágenes cloud (pequeñas), y en un directorio
-compartido de mentira (`CI_PROVISION_DIR_COMPARTIDO`) una `ubuntu-base.qcow2`
-de 64G vacía. También hay mocks de `ping` (responde a las IPs de
+Necesitan bash 4.3 o posterior, `qemu-img`, `jq`, `python3`, `shasum` (que es
+de perl) y `ssh-keygen`. Si falta algo, la suite lo dice al empezar.
+
+- En macOS: `brew install bash qemu jq`. El bash del sistema (`/bin/bash`) es
+  el 3.2 y no sirve: el de Homebrew tiene que ir antes en el `PATH`.
+- En Ubuntu: `sudo apt-get install qemu-utils jq python3 perl openssh-client`.
+
+En el silo de mentira están ya las dos imágenes cloud (pequeñas), y en un
+directorio compartido de mentira (`CI_PROVISION_DIR_COMPARTIDO`) una
+`ubuntu-base.qcow2` de 64G vacía. También hay mocks de `ping` (responde a las IPs de
 `$MOCK_STATE/ping_responde`) y de las sumas de las descargas, y la función
 `definir_dominio` de `test/helpers.bash` crea máquinas "ajenas" (hechas a mano,
 de otro usuario) para probar que el script no las toca.
@@ -77,6 +83,12 @@ cambios hacia `main`: `bash -n` sobre el script y sus fuentes, `shellcheck`
 (en `ci-provision.sh` solo cuentan los errores; en `tools/`, también los
 avisos) y la suite de bats entera. El resultado se ve en la pestaña "Actions"
 del repositorio y junto a cada commit.
+
+Ahí la suite se comporta como si SIGPIPE llegara ignorada (el mismo fallo se
+reproduce en local ignorándola antes de lanzar bats), y bash no puede atrapar
+una señal que ya le llega ignorada: una escritura en una tubería cerrada da un
+error normal en lugar de la señal. Un test que dependa de SIGPIPE tiene que
+fijarla él mismo (el de la tubería que se cierra lo hace con `python3`).
 
 ## Pruebas en un servidor de la asignatura
 

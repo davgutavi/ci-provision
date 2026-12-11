@@ -8,6 +8,27 @@ REPO_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 SCRIPT="$REPO_DIR/ci-provision.sh"
 USUARIO="$(id -un)"
 
+# Lo que necesita la suite (ver DESARROLLO.md). Si falta algo, lo dice al
+# empezar en vez de fallar a mitad con mensajes que no orientan.
+comprobar_requisitos() {
+    local falta=() p v
+    # El bash que ejecuta el script es el primero del PATH; el de macOS es 3.2
+    v="$(bash -c 'echo "$(( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] ))"')"
+    if (( v < 403 )); then
+        falta+=( "bash 4.3 o posterior (el primero del PATH es $(bash -c 'echo "$BASH_VERSION"'))" )
+    fi
+    for p in qemu-img jq python3 ssh-keygen; do
+        command -v "$p" >/dev/null 2>&1 || falta+=( "$p" )
+    done
+    # shasum es un script de perl
+    shasum -a 256 </dev/null >/dev/null 2>&1 || falta+=( "shasum (con perl)" )
+    if (( ${#falta[@]} > 0 )); then
+        printf 'Faltan requisitos para los tests: %s\n' "${falta[*]}" >&2
+        echo "Cómo instalarlos, en DESARROLLO.md (\"Tests locales\")." >&2
+        return 1
+    fi
+}
+
 preparar_entorno() {
     export HOME="$BATS_TEST_TMPDIR/home"
     export MOCK_STATE="$BATS_TEST_TMPDIR/mock"
@@ -69,6 +90,27 @@ definir_dominio() {
     echo "$estado" > "$MOCK_STATE/dominios/$nombre/estado"
     printf '%s\n' "$@" > "$MOCK_STATE/dominios/$nombre/discos"
     echo "192.168.7.99" > "$MOCK_STATE/dominios/$nombre/ip"
+}
+
+# Otro alumno del mismo servidor: su propio HOME con su silo, su clave y sus
+# imágenes cloud, su red, y un 'id' simulado que devuelve su nombre de usuario.
+# El virsh simulado es el mismo para todos, como el libvirt del servidor.
+# Deja en $ALUMNO_HOME y $ALUMNO_PATH lo que hay que pasar al script:
+#   HOME="$ALUMNO_HOME" PATH="$ALUMNO_PATH" bash "$SCRIPT" ...
+preparar_alumno() {   # NOMBRE TERCER_OCTETO_DE_SU_RED
+    local nombre="$1" red="192.168.$2"
+    ALUMNO_HOME="$BATS_TEST_TMPDIR/home-$nombre"
+    local bin="$BATS_TEST_TMPDIR/bin-$nombre" silo="$ALUMNO_HOME/imagenesMV"
+    mkdir -p "$bin" "$silo" "$ALUMNO_HOME/.ssh"
+    cat > "$bin/id" <<FIN
+#!/bin/bash
+if [[ "\$*" == "-un" ]]; then echo "$nombre"; else exec /usr/bin/id "\$@"; fi
+FIN
+    chmod +x "$bin/id"
+    echo "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0falsa ${nombre}@test" > "$ALUMNO_HOME/.ssh/id_rsa.pub"
+    qemu-img create -f qcow2 "$silo/noble-server-cloudimg-amd64.img" 3G >/dev/null
+    definir_red "${nombre}-red" "$red.1" 255.255.255.0 "$red.128" "$red.254"
+    ALUMNO_PATH="$bin:$PATH"
 }
 
 quitar_red() {

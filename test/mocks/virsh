@@ -17,6 +17,14 @@
 #   MOCK_SHUTDOWN_NUNCA=1    'virsh shutdown' nunca llega a apagar la máquina
 #   MOCK_EXEC_PENDIENTE=N    guest-exec-status responde 'exited: false' N veces antes de dar el resultado
 #   MOCK_UNDEFINE_FALLA=1    'virsh undefine' falla (p.ej. instantáneas sin --snapshots-metadata)
+#   MOCK_UNDEFINE_SENAL=SEÑAL  el primer 'virsh undefine' manda esa señal (INT, TERM o HUP)
+#                            al script que lo ha lanzado, como un segundo Ctrl+C mientras
+#                            el script deshace lo creado
+#   MOCK_CORTA="ORDEN:SEÑAL" la primera 'virsh ORDEN' sobre un dominio que existe se corta
+#                            como con un Ctrl+C en el terminal: la señal llega al script
+#                            que la ha lanzado y a la propia orden, que termina sin hacer nada
+#   MOCK_CUELGA=ORDEN        la primera 'virsh ORDEN' sobre un dominio que existe se queda
+#                            colgada 30 s (avisa creando $MOCK_STATE/colgado) y luego sigue
 #   MOCK_EJECT_NUNCA=1       'change-media --eject' nunca consigue expulsar la ISO
 #   MOCK_VARIAS_IFACES=1     domifaddr muestra además una interfaz secundaria sin IPv4
 #   MOCK_SHUTDOWN_NUNCA_DESDE="DOMINIO:N"  desde su N-ésimo 'virsh shutdown', ese
@@ -60,6 +68,19 @@ contador() {   # contador NOMBRE FICHERO → incrementa y devuelve el valor
     echo "$n" > "$f"
     echo "$n"
 }
+
+if [[ -n "${MOCK_CORTA:-}" && "$cmd" == "${MOCK_CORTA%%:*}" && ! -e "$S/corta_enviada" ]] \
+        && existe_dominio "${1:-}"; then
+    touch "$S/corta_enviada"
+    kill "-${MOCK_CORTA#*:}" "$PPID"
+    kill "-${MOCK_CORTA#*:}" "$$"
+fi
+
+if [[ -n "${MOCK_CUELGA:-}" && "$cmd" == "$MOCK_CUELGA" && ! -e "$S/colgado" ]] \
+        && existe_dominio "${1:-}"; then
+    touch "$S/colgado"
+    sleep 30
+fi
 
 case "$cmd" in
     version)
@@ -156,6 +177,12 @@ case "$cmd" in
 
     undefine)
         existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+        if [[ -n "${MOCK_UNDEFINE_SENAL:-}" && ! -e "$S/undefine_senal_enviada" ]]; then
+            touch "$S/undefine_senal_enviada"
+            kill "-$MOCK_UNDEFINE_SENAL" "$PPID"
+            # Margen para que el script atienda la señal antes de seguir
+            sleep 0.3
+        fi
         if [[ -n "${MOCK_UNDEFINE_FALLA:-}" ]]; then
             echo "error: Requested operation is not valid: cannot delete inactive domain with $1 snapshots" >&2
             exit 1
