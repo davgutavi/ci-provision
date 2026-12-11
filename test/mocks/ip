@@ -1,0 +1,19 @@
+#!/bin/bash
+# ip simulado: solo 'ip neigh show IP', la tabla ARP del servidor. Como la real,
+# conoce la IP de quien ha contestado a un ping (si está en ping_responde): si es
+# una máquina encendida, con su MAC (la misma que da 'virsh domiflist'); si no,
+# con una MAC que no es de ninguna máquina.
+S="${MOCK_STATE:?}"
+echo "ip $*" >> "$S/log"
+source "$(dirname "$0")/mac-comun"
+[[ "${1:-} ${2:-}" == "neigh show" && -n "${3:-}" ]] || { echo "ip simulado: orden no admitida: $*" >&2; exit 1; }
+ip="$3"
+[[ -f "$S/ping_responde" ]] && grep -qxF "$ip" "$S/ping_responde" || exit 0
+for d in "$S"/dominios/*/; do
+    [[ -f "$d/ip" && "$(cat "$d/estado" 2>/dev/null)" == running ]] || continue
+    if [[ "$(cat "$d/ip")" == "$ip" ]]; then
+        echo "$ip dev virbr0 lladdr $(mac_de "$(basename "$d")") REACHABLE"
+        exit 0
+    fi
+done
+echo "$ip dev virbr0 lladdr 52:54:00:ff:ff:fe REACHABLE"

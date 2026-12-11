@@ -227,7 +227,8 @@ detiene y te lo explica. Tampoco toca una máquina que se llame como las tuyas
 pero tenga sus discos fuera de tu silo (puede ser de otro usuario).
 
 Con una IP fija, el script comprueba también que no la tenga ya otra de tus
-máquinas y que no responda nada en ella.
+máquinas y que no responda nada en ella (con `--limpiar`, la máquina que se
+rehace no cuenta, aunque esté encendida).
 
 ### 🗂️ Ver y eliminar lo que ya tienes
 
@@ -505,10 +506,15 @@ encendidos y sin instantánea.
   de otra forma: elimínalos antes con `--eliminar`, que borra los discos que
   tienen conectados. Si los discos de una máquina tuya están fuera del silo,
   tienes que eliminarla tú con `virsh`.
-- **Algo responde ya en una IP** (error 42): suele ser un nodo hecho a mano que
-  está encendido. Elimínalo también con `--eliminar`.
-- **Otra máquina tuya tiene una de las IPs** (error 42): el mensaje te da la
-  orden para eliminarla.
+- **Un nodo hecho a mano está encendido en su IP**: si se llama como uno de los
+  que se van a crear (`TU_USUARIO-server1`…) y sus discos están en tu silo, el
+  script lo elimina y lo vuelve a crear, como a los demás (te lo enseña antes en
+  la lista de lo que va a eliminar).
+- **Otra máquina tuya tiene una de las IPs** (error 42): el mensaje la nombra y
+  te da la orden para eliminarla.
+- **Algo responde ya en una IP y no es una máquina de tu silo** (error 42):
+  búscala con `virsh list --all`. Si es tuya, elimínala y repite la orden; si
+  no, avisa a tu profesor.
 - **El DHCP de tu red ocupa las `.10` a `.13`** (error 42): el mensaje te da la
   orden con `--ip-inicial` y el número que vale en tu red.
 - **Un nodo se queda sin la instantánea** (no se apagó a tiempo, o no terminó de
@@ -627,7 +633,7 @@ esos directorios los puedes borrar cuando quieras.
 | **39** | La imagen indicada con `--base` no existe, no es un `qcow2`, le falta la imagen de la que es copia o es el disco de una máquina; o no está `/home/ssoo-shared/ubuntu-base.qcow2` (con `--imagen ubuntu-base`) | Revisa el nombre; debe estar en el silo. Sin ubuntu-base, usa la imagen por defecto |
 | **40** | No se encuentra tu red virtual, o el nombre dado a `--red` no es válido | Créala con el nombre `TU_USUARIO-red`, o usa `--red` |
 | **41** | IP no válida o fuera de tu red | El mensaje indica las IPs libres de tu red |
-| **42** | IP ocupada: por el DHCP, por una reserva, por otra de tus máquinas o por algo que ya responde en ella | El mensaje indica las IPs libres de tu red (y, en el clúster, qué `--ip-inicial` usar). Con `--examen-glusterfs`, si la IP la tiene una máquina tuya, indica cómo eliminarla |
+| **42** | IP ocupada: por el DHCP, por una reserva, por otra de tus máquinas o por algo que ya responde en ella | Si la IP la tiene una máquina tuya, el mensaje la nombra y dice cómo eliminarla; si no, indica las IPs libres de tu red (y, en el clúster, qué `--ip-inicial` usar) |
 | **43** | No se puede interpretar la red | Revisar `virsh net-dumpxml TU_RED` |
 | **44** | Tienes varias redes virtuales | Indica cuál con `--red` |
 | **45** | Tu red virtual está inactiva | `virsh net-start TU_RED` |

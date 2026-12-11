@@ -1,0 +1,7 @@
+# MAC simulada de una máquina, fija para cada nombre. La comparten el virsh
+# simulado (domiflist) y el ip simulado (la tabla ARP).
+mac_de() {   # DOMINIO
+    local h
+    h="$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+    printf '52:54:00:%02x:%02x:%02x' $(( h >> 16 & 255 )) $(( h >> 8 & 255 )) $(( h & 255 ))
+}

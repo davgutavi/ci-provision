@@ -36,6 +36,9 @@
 #   MOCK_SNAPSHOT_FALLA=1    'virsh snapshot-create-as' falla
 #   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
 #
+# 'domiflist' da una sola interfaz, con una MAC fija para cada nombre de dominio
+# (la misma que pone el ip simulado en la tabla ARP).
+#
 # Instantáneas (snapshot-create-as): dominios/NOMBRE/instantanea-INST guarda el
 # estado del dominio al tomarla. Como libvirt, undefine falla si el dominio
 # tiene instantáneas y no se le pasa --snapshots-metadata.
@@ -204,6 +207,14 @@ case "$cmd" in
         fi
         cp "$(dom_dir "$1")/estado" "$(dom_dir "$1")/instantanea-$2"
         echo "Domain snapshot $2 created"
+        exit 0 ;;
+
+    domiflist)
+        existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+        source "$(dirname "$0")/mac-comun"
+        printf ' Interface   Type      Source          Model    MAC\n'
+        printf -- '-------------------------------------------------------------------\n'
+        printf ' vnet0       network   red-simulada    virtio   %s\n' "$(mac_de "$1")"
         exit 0 ;;
 
     domifaddr)
