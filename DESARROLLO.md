@@ -186,8 +186,13 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   cloud-init, creándolo vacío con `set -C` (falla si ya existe: error 21);
   `crear_dominio` no anota un nombre que ya existe; y `revertir_cambios` no
   toca un dominio anotado cuyos discos no están en el silo (otro alumno con el
-  mismo `--prefijo`). No hay bloqueo por silo: el mismo alumno, desde dos
-  sesiones, puede eliminar con `--limpiar` lo que la otra está creando.
+  mismo `--prefijo`); si no puede comprobarlo (falla `virsh domblklist`), no
+  lo toca ni borra los discos, y da la orden `--eliminar`. No hay bloqueo por
+  silo: el mismo alumno, desde dos sesiones, puede eliminar con `--limpiar` lo
+  que la otra está creando; y si una lleva `--prefijo` igual a su usuario y la
+  otra ninguno, las dos usan el mismo dominio y la misma carpeta cloud-init con
+  discos de distinto nombre, así que una puede borrar los ficheros cloud-init
+  de la otra.
 - Una IP fija que responde a `ping` se atribuye a una máquina con la tabla ARP
   del servidor (`dominio_con_ip`): la MAC que da `ip neigh show IP` se busca en
   `virsh domiflist` de cada máquina, porque las hechas a mano no tienen ficheros

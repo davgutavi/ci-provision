@@ -623,7 +623,7 @@ esos directorios los puedes borrar cuando quieras.
 | **15** | Tamaño de disco no válido, o menor que la imagen de partida | Formato `40G`, `20G`, `512M`; nunca menor que la imagen |
 | **16** | Nombre de disco o de imagen no válido | Solo el nombre del fichero, sin rutas |
 | **20** | Nombre de máquina o prefijo (`--prefijo`) no válido | Solo letras, números y guiones; sin tu usuario delante |
-| **21** | Ya existe el dominio o algún disco, o un disco lo usa otra máquina. También, si otra ejecución del script está creando los mismos discos a la vez | El mensaje indica cómo eliminarlos, o usa `--limpiar` (con `--examen-glusterfs` ya va incluido). Si es otra ejecución, espera a que termine y mira con `--listar` |
+| **21** | Ya existe el dominio o algún disco, o un disco lo usa otra máquina. También, si otra ejecución del script está creando los mismos discos a la vez | El mensaje indica cómo eliminarlos, o usa `--limpiar` (con `--examen-glusterfs` ya va incluido). Si es otra ejecución, espera a que termine y mira con `--listar`. Si la máquina no es tuya (sus discos no están en tu silo), usa otro nombre u otro `--prefijo` |
 | **22** | No hay nada que eliminar, o no se ha podido eliminar | Comprueba el nombre con `--listar` |
 | **23** | Había que confirmar y no hay terminal para preguntar | Ejecútalo desde una terminal, o añade `--si` si de verdad quieres hacerlo sin preguntas |
 | **30** | No existe el silo | Crear `$HOME/imagenesMV` y mapearlo en el hipervisor |
@@ -693,6 +693,8 @@ script**: dominios `PREFIJO-MAQUINA`, discos `PREFIJO-MAQUINA.qcow2` y
 `cloudinit-PREFIJO-*`. Así puedes tener dos juegos de máquinas en el mismo silo sin
 que se pisen, y `--limpiar` nunca toca los del otro prefijo. El hostname (`server1`) y
 la red no cambian. Si además usas `--disco`, ese nombre manda tal cual, sin prefijo.
+Los nombres de las máquinas son de todo el servidor: elige un prefijo que no vaya a usar
+otro compañero.
 
 ```bash
 ./ci-provision.sh --prefijo demo --gluster-cluster

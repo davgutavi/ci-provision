@@ -1528,6 +1528,8 @@ PY
     assert_failure
     assert_output --partial "terminado de forma inesperada"
     assert_output --partial "Deshaciendo"
+    refute_output --partial "no lo ha creado esta ejecución"
+    refute_output --partial "no se ha podido comprobar si es de esta ejecución"
     [ ! -e "$SILO/server1.qcow2" ]
     [ ! -e "$SILO/server1-vdb.qcow2" ]
     [ ! -e "$SILO/server1-vdg.qcow2" ]
@@ -2092,6 +2094,31 @@ PY
     [ "$(cat "$MOCK_STATE/dominios/${USUARIO}-server1/estado")" = running ]
     run grep -E "^virsh (destroy|undefine) ${USUARIO}-server1" "$MOCK_STATE/log"
     assert_failure
+    [[ ! -e "$SILO/server1.qcow2" ]]
+}
+
+@test "si al deshacer no se puede comprobar de quién es la máquina, no se toca y se conservan sus discos" {
+    MOCK_VIRT_INSTALL_FALLA_TARDE=1 MOCK_DOMBLKLIST_FALLA=1 run bash "$SCRIPT" --extra-disks server1 </dev/null
+    assert_failure
+    assert_output --partial "dominio '${USUARIO}-server1': no se ha podido comprobar si es de esta ejecución"
+    refute_output --partial "no lo ha creado esta ejecución"
+    assert_output --partial "$SCRIPT --eliminar server1"
+    [[ -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [[ -e "$SILO/server1.qcow2" && -e "$SILO/server1-vdb.qcow2" ]]
+}
+
+@test "los discos tienen los permisos que pone qemu-img, también con umask 002" {
+    ( umask 002 && bash "$SCRIPT" --extra-disks server1 </dev/null >/dev/null 2>&1 )
+    [ "$(ls -l "$SILO/server1.qcow2" | cut -c1-10)" = "-rw-r--r--" ]
+    [ "$(ls -l "$SILO/server1-vdb.qcow2" | cut -c1-10)" = "-rw-r--r--" ]
+}
+
+@test "si no se puede escribir el disco en el silo, no se culpa a otra ejecución" {
+    chmod a-w "$SILO"
+    run bash "$SCRIPT" server1 </dev/null
+    chmod u+w "$SILO"
+    assert_failure
+    refute_output --partial "acaba de aparecer"
     [[ ! -e "$SILO/server1.qcow2" ]]
 }
 

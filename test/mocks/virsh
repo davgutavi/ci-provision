@@ -35,6 +35,7 @@
 #                            cada dominio falla sin expulsar; los siguientes, normal
 #   MOCK_SNAPSHOT_FALLA=1    'virsh snapshot-create-as' falla
 #   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
+#   MOCK_DOMBLKLIST_FALLA=1  'virsh domblklist' falla (libvirt no responde)
 #   MOCK_UNDEFINE_CREA=RUTA  tras el primer 'virsh undefine', otra ejecución crea ese
 #                            fichero (con el texto "ajeno")
 #   MOCK_UNDEFINE_DEFINE="DOMINIO:DISCO"  tras el primer 'virsh undefine', otra
@@ -259,6 +260,10 @@ case "$cmd" in
     domblklist)
         vm="$1"
         existe_dominio "$vm" || { echo "error: failed to get domain '$vm'" >&2; exit 1; }
+        if [[ -n "${MOCK_DOMBLKLIST_FALLA:-}" ]]; then
+            echo "error: Timed out during operation: cannot acquire state change lock" >&2
+            exit 1
+        fi
         inactive=false
         [[ "${2:-}" == "--inactive" ]] && inactive=true
         printf ' Target   Source\n'

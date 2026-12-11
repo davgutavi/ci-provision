@@ -8,12 +8,22 @@
 
 # Reserva el fichero de un disco: lo crea vacío solo si no existe ('set -C'
 # abre con O_EXCL), así que dos ejecuciones a la vez nunca se quedan con el
-# mismo, y el deshacer solo borra lo que ha reservado esta.
+# mismo, y el deshacer solo borra lo que ha reservado esta. Con los permisos
+# que pondría qemu-img al crearlo (0644, menos lo que quite el umask): qemu-img
+# y cp los conservan al escribir sobre él.
 reservar_disco() {   # RUTA
-    if ! ( set -C; : > "$1" ) 2>/dev/null; then
-        error 21 "El disco '$1' acaba de aparecer: otra ejecución del script lo está creando a la vez.
+    local mascara err
+    mascara="$(printf '%04o' $(( 8#$(umask) | 8#022 )))"
+    if ! err="$( ( umask "$mascara"; set -C; : > "$1" ) 2>&1 )"; then
+        if [[ -e "$1" ]]; then
+            error 21 "El disco '$1' acaba de aparecer: otra ejecución del script lo está creando a la vez.
 No se ha tocado. Espera a que termine y comprueba lo que tienes con:
   $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+        fi
+        # Otro fallo (permisos del silo, espacio): el del sistema, como lo
+        # daría qemu-img
+        echo "$err" >&2
+        return 1
     fi
     DISCOS_CREADOS+=( "$1" )
 }
