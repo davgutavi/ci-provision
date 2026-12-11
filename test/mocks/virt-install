@@ -11,7 +11,13 @@
 
 S="${MOCK_STATE:?MOCK_STATE no definido}"
 mkdir -p "$S/dominios"
-echo "virt-install $*" >> "$S/log"
+# La línea del registro pasa de 1000 caracteres, y bash la escribe en varios
+# trozos: si dos alumnos lanzan el script a la vez, sus líneas se mezclan. Se
+# escribe en un fichero aparte y dd la añade al registro de una sola vez.
+linea="$(mktemp "$S/virt-install-linea.XXXXXX")"
+printf 'virt-install %s\n' "$*" > "$linea"
+dd if="$linea" bs=65536 2>/dev/null >> "$S/log"
+rm -f "$linea"
 
 if [[ -n "${MOCK_VIRT_INSTALL_FALLA:-}" ]]; then
     echo "ERROR    error simulado de virt-install" >&2
