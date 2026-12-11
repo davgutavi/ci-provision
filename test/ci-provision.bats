@@ -784,24 +784,52 @@ qinfo() {
     done
 }
 
+# en_tuberia SIGPIPE N: lanza --extra-disks server1 con la salida pasada a un
+# 'head -N' y los errores en $BATS_TEST_TMPDIR/errores, y deja el código del
+# script en $BATS_TEST_TMPDIR/codigo. SIGPIPE ('normal' o 'ignorada') se fija
+# aquí y no se hereda de quien lanza los tests: en un terminal llega con su
+# efecto normal, pero hay entornos (como el de GitHub Actions) que la ignoran,
+# y bash no puede atrapar una señal que ya le llega ignorada.
+en_tuberia() {
+    python3 - "$1" "$2" "$SCRIPT" "$BATS_TEST_TMPDIR/codigo" "$BATS_TEST_TMPDIR/errores" <<'PY'
+import signal, subprocess, sys
+modo, n, script, codigo, errores = sys.argv[1:]
+signal.signal(signal.SIGPIPE, signal.SIG_DFL if modo == "normal" else signal.SIG_IGN)
+orden = 'bash "$1" --extra-disks server1 2>"$3" | head -"$4" >/dev/null; echo "${PIPESTATUS[0]}" > "$2"'
+subprocess.run(["bash", "-c", orden, "_", script, codigo, errores, n], restore_signals=False)
+PY
+}
+
 @test "con la salida en una tubería que se cierra, se deshace igual (con Ctrl+C o sin él)" {
     # head se va tras leer N líneas, como un tee al que mata el mismo Ctrl+C
-    local r="$BATS_TEST_TMPDIR/codigo"
-    MOCK_VIRT_INSTALL_CTRL_C=1 bash -c 'bash "$1" --extra-disks server1 2>&1 | head -3 >/dev/null; echo "${PIPESTATUS[0]}" > "$2"' _ "$SCRIPT" "$r"
-    [ "$(cat "$r")" = 130 ]
-    [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
-    [ -z "$(compgen -G "$SILO/server1*")" ]
-    [[ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+    local r="$BATS_TEST_TMPDIR/codigo" e="$BATS_TEST_TMPDIR/errores" senal
+    for senal in normal ignorada; do
+        MOCK_VIRT_INSTALL_CTRL_C=1 en_tuberia "$senal" 3
+        [ "$(cat "$r")" = 130 ]
+        grep -q "disco '$SILO/server1-vdg.qcow2' eliminado" "$e"
+        [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+        [ -z "$(compgen -G "$SILO/server1*")" ]
+        [[ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+    done
 
     # Sin Ctrl+C: la tubería de la salida se cierra a mitad de la creación (los
     # errores siguen en el terminal, aquí en un fichero)
-    local e="$BATS_TEST_TMPDIR/errores"
-    bash -c 'bash "$1" --extra-disks server1 2>"$3" | head -1 >/dev/null; echo "${PIPESTATUS[0]}" > "$2"' _ "$SCRIPT" "$r" "$e"
+    en_tuberia normal 1
     [ "$(cat "$r")" = 141 ]
     grep -q "Interrumpido: se ha cerrado la orden que recibía la salida del script" "$e"
     grep -q "disco '$SILO/server1.qcow2' eliminado" "$e"
     [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
     [ -z "$(compgen -G "$SILO/server1*")" ]
+
+    # Con SIGPIPE ignorada, la escritura falla sin señal: el script termina con
+    # error y deshace lo creado igual
+    en_tuberia ignorada 1
+    [ "$(cat "$r")" = 1 ]
+    grep -q "Deshaciendo lo que se había creado" "$e"
+    grep -q "disco '$SILO/server1.qcow2' eliminado" "$e"
+    [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [ -z "$(compgen -G "$SILO/server1*")" ]
+    [[ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]]
 }
 
 @test "si un Ctrl+C corta la comprobación o el apagado de la máquina al deshacer, se avisa y se conservan sus discos" {

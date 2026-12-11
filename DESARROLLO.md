@@ -84,6 +84,12 @@ cambios hacia `main`: `bash -n` sobre el script y sus fuentes, `shellcheck`
 avisos) y la suite de bats entera. El resultado se ve en la pestaña "Actions"
 del repositorio y junto a cada commit.
 
+Ahí la suite se comporta como si SIGPIPE llegara ignorada (el mismo fallo se
+reproduce en local ignorándola antes de lanzar bats), y bash no puede atrapar
+una señal que ya le llega ignorada: una escritura en una tubería cerrada da un
+error normal en lugar de la señal. Un test que dependa de SIGPIPE tiene que
+fijarla él mismo (el de la tubería que se cierra lo hace con `python3`).
+
 ## Pruebas en un servidor de la asignatura
 
 `tools/pruebas-servidor.sh` ejecuta el script de verdad contra libvirt, por fases:
