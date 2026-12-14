@@ -20,11 +20,14 @@ dominios_propios() {
     done <<< "$lista" | sort
 }
 
-# Discos de un dominio que están en el silo (según su definición persistente)
+# Discos de un dominio que están en el silo (los de sus dos definiciones,
+# también los conectados en caliente)
 discos_de_dominio() {   # DOMINIO
-    local salida
-    salida="$(virsh domblklist "$1" --inactive 2>/dev/null || true)"
-    awk -v silo="$SILO_DIR/" 'NR > 2 && index($2, silo) == 1 { print $2 }' <<< "$salida"
+    local salida f
+    salida="$(discos_de_libvirt "$1")" || return 0
+    while IFS= read -r f; do
+        if [[ "$f" == "$SILO_DIR"/* ]]; then echo "$f"; fi
+    done <<< "$salida"
 }
 
 estado_dominio() {   # DOMINIO

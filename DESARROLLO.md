@@ -181,8 +181,8 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   la recibe igual, y el resumen lo marca.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
-- Lo que decide qué se borra falla en cerrado: si `virsh list --all`, el
-  `virsh domblklist` de una máquina o el `qemu-img info` de un disco del silo
+- Lo que decide qué se borra falla en cerrado: si `virsh list --all`, las
+  consultas de discos de una máquina o el `qemu-img info` de un disco del silo
   fallan, no se sabe qué discos están en uso ni de qué es copia cada uno, y se
   para con el error 38, con el error de libvirt o de `qemu-img`, antes de
   tocar nada (`cargar_dominios_vecinos` y `filtrar_borrables`; también con
@@ -195,6 +195,20 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   máquinas se deciden antes que los sueltos, así que un disco suelto ilegible
   lo para. `--listar` y los menús no se paran: si libvirt falla, no muestran
   máquinas.
+- Qué discos usa una máquina lo dice `discos_de_libvirt`, la única lectura
+  (la usan la protección del borrado, `dominio_en_silo`, `discos_de_dominio`
+  y la comprobación del deshacer). Une las dos definiciones: un disco
+  conectado en caliente sin `--persistent` solo está en la activa
+  (`virsh domblklist --details`), y uno conectado con `--config`, solo en la
+  guardada (`--inactive`). Pide siempre las dos, también con la máquina
+  apagada: una consulta más por máquina (con `virsh list --state-running`
+  bastaría pedir la guardada a las encendidas). La ruta es todo lo que sigue
+  a la columna `Target`, porque un fichero hecho a mano puede tener espacios;
+  el espacio del final se quita, por si `virsh` rellena la columna (un
+  fichero cuyo nombre acaba en espacio no se reconoce). Si falla cualquiera de
+  las dos consultas, la función falla, y la protección del borrado para con
+  el error 38. `dominio_en_silo` no cuenta los CD-ROM: una ISO metida en la
+  máquina (también la de cloud-init) no la hace dejar de ser del alumno.
 - Los discos de las máquinas encendidas. Mientras una máquina está encendida,
   libvirt se queda con sus discos (`dynamic_ownership`): un disco con permisos
   0600 (umask 077, o hecho a mano así) queda en `libvirt-qemu:kvm` y el alumno

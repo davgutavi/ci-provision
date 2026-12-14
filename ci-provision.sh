@@ -1049,7 +1049,7 @@ cargar_dominios_vecinos() {
     while IFS= read -r d; do
         if [[ -z "$d" ]]; then continue; fi
         if en_lista "$d" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"}; then continue; fi
-        if ! salida="$(virsh domblklist "$d" --inactive 2>/dev/null)"; then
+        if ! salida="$(discos_de_libvirt "$d")"; then
             # Puede que la haya eliminado alguien entre las dos consultas: solo
             # se salta si ya no está en la lista (un fallo de libvirt no vale)
             if ! lista="$(virsh list --all --name 2>/dev/null)"; then
@@ -1058,14 +1058,43 @@ cargar_dominios_vecinos() {
             fi
             if ! grep -qxF -- "$d" <<< "$lista"; then continue; fi
             error_libvirt "qué discos usa la máquina '$d'" "Sin eso no se sabe si usa alguno de tus discos." \
-                virsh domblklist "$d" --inactive
+                discos_de_libvirt_error "$d"
         fi
         while IFS= read -r f; do
-            if [[ -n "$f" && -z "${DISCO_USADO_POR[$f]:-}" ]]; then
+            if [[ "$f" == /* && -z "${DISCO_USADO_POR[$f]:-}" ]]; then
                 DISCO_USADO_POR[$f]="$d"
             fi
-        done < <(awk 'NR > 2 && $2 ~ /^\// { print $2 }' <<< "$salida")
+        done <<< "$salida"
     done <<< "$lista"
+}
+
+# Discos de una máquina según libvirt, uno por línea, con la ruta completa
+# (puede tener espacios). Une las dos definiciones: un disco conectado en
+# caliente sin --persistent solo está en la activa, y uno conectado con
+# --config, solo en la guardada. Con "sin-cdrom", sin las unidades de CD-ROM
+# (una ISO metida en la máquina no es uno de sus discos). Falla si libvirt no
+# contesta a alguna de las dos consultas.
+discos_de_libvirt() {   # DOMINIO [sin-cdrom]
+    local activa guardada
+    activa="$(virsh domblklist "$1" --details 2>/dev/null)" || return 1
+    guardada="$(virsh domblklist "$1" --inactive --details 2>/dev/null)" || return 1
+    # La tabla: "Type   Device   Target   Source"; la ruta es todo lo que sigue
+    # a la tercera columna. Sin la cabecera ni las unidades vacías ("-"). El
+    # espacio del final se quita por si virsh rellena la columna.
+    printf '%s\n%s\n' "$activa" "$guardada" | awk -v sin_cdrom="${2:-}" '
+        /^[ \t]*Type[ \t]+Device[ \t]+Target[ \t]+Source[ \t]*$/ || /^-+[ \t]*$/ { next }
+        NF >= 4 {
+            if (sin_cdrom == "sin-cdrom" && $2 == "cdrom") next
+            s = $0
+            sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", s)
+            sub(/[ \t]+$/, "", s)
+            if (s != "-" && !(s in visto)) { visto[s] = 1; print s }
+        }'
+}
+
+# Para el mensaje del error 38: el error de la consulta de discos que falla
+discos_de_libvirt_error() {   # DOMINIO
+    virsh domblklist "$1" --details >/dev/null && virsh domblklist "$1" --inactive --details >/dev/null
 }
 
 # Error 38 cuando una consulta a libvirt falla: con el error que da libvirt,
@@ -1087,20 +1116,20 @@ dominio_que_usa_disco() {   # FICHERO
     echo "$d"
 }
 
-# ¿Es el dominio de este silo? Todos sus discos tienen que estar en el silo
-# (salvo el CD-ROM de cloud-init que deja virt-install), y al menos uno. Un
-# dominio con discos en otro sitio no lo ha creado el script para este alumno,
-# aunque se llame como si lo fuera.
+# ¿Es el dominio de este silo? Todos sus discos tienen que estar en el silo, y
+# al menos uno. Los CD-ROM no cuentan (el de cloud-init que deja virt-install,
+# o una ISO que haya metido el alumno). Un dominio con discos en otro sitio no
+# lo ha creado el script para este alumno, aunque se llame como si lo fuera.
 dominio_en_silo() {   # DOMINIO
     local salida f n=0
-    salida="$(virsh domblklist "$1" --inactive 2>/dev/null || true)"
+    salida="$(discos_de_libvirt "$1" sin-cdrom)" || return 1
     while IFS= read -r f; do
-        case "$f" in
-            "$SILO_DIR"/*)  n=$(( n + 1 )) ;;
-            *cloudinit.iso) ;;
-            *)              return 1 ;;
-        esac
-    done < <(awk 'NR > 2 && NF >= 2 && $2 != "-" { print $2 }' <<< "$salida")
+        if [[ "$f" == "$SILO_DIR"/* ]]; then
+            n=$(( n + 1 ))
+        elif [[ -n "$f" ]]; then
+            return 1
+        fi
+    done <<< "$salida"
     (( n > 0 ))
 }
 
@@ -2687,11 +2716,14 @@ dominios_propios() {
     done <<< "$lista" | sort
 }
 
-# Discos de un dominio que están en el silo (según su definición persistente)
+# Discos de un dominio que están en el silo (los de sus dos definiciones,
+# también los conectados en caliente)
 discos_de_dominio() {   # DOMINIO
-    local salida
-    salida="$(virsh domblklist "$1" --inactive 2>/dev/null || true)"
-    awk -v silo="$SILO_DIR/" 'NR > 2 && index($2, silo) == 1 { print $2 }' <<< "$salida"
+    local salida f
+    salida="$(discos_de_libvirt "$1")" || return 0
+    while IFS= read -r f; do
+        if [[ "$f" == "$SILO_DIR"/* ]]; then echo "$f"; fi
+    done <<< "$salida"
 }
 
 estado_dominio() {   # DOMINIO
@@ -3512,7 +3544,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.5"
+VERSION="3.1.6"
 
 ########################################
 # Configuración general
@@ -3710,7 +3742,7 @@ revertir_cambios() {
             # mismo prefijo puede haberlo definido entre la comprobación y
             # virt-install. Si no se puede comprobar, no se toca, ni sus discos
             # (podría estar usándolos).
-            if ! virsh domblklist "$dominio" --inactive >/dev/null 2>&1; then
+            if ! discos_de_libvirt "$dominio" >/dev/null; then
                 echo "  - dominio '$dominio': no se ha podido comprobar si es de esta ejecución; no se toca" >&2
                 cortado=true
                 continue

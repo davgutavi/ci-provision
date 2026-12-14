@@ -20,7 +20,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.5"
+VERSION="3.1.6"
 
 ########################################
 # Configuración general
@@ -226,7 +226,7 @@ revertir_cambios() {
             # mismo prefijo puede haberlo definido entre la comprobación y
             # virt-install. Si no se puede comprobar, no se toca, ni sus discos
             # (podría estar usándolos).
-            if ! virsh domblklist "$dominio" --inactive >/dev/null 2>&1; then
+            if ! discos_de_libvirt "$dominio" >/dev/null; then
                 echo "  - dominio '$dominio': no se ha podido comprobar si es de esta ejecución; no se toca" >&2
                 cortado=true
                 continue

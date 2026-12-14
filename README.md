@@ -239,7 +239,9 @@ rehace no cuenta, aunque esté encendida).
 Muestra tus máquinas (las que empiezan por `TU_USUARIO-`), con su estado, su IP y
 sus discos, y después los discos del silo que no usa ninguna máquina (por ejemplo
 `gluster-base.qcow2`, que es la imagen de la que son copia los nodos, o las
-imágenes cloud).
+imágenes cloud). Solo cuenta como tuya una máquina con todos sus discos en tu
+silo (una ISO metida en su CD-ROM no cuenta): si le has conectado un disco de
+otra carpeta, no sale aquí y el script no la elimina.
 
 ```bash
 ./ci-provision.sh --eliminar server1
