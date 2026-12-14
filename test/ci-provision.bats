@@ -1528,6 +1528,8 @@ PY
     assert_failure
     assert_output --partial "terminado de forma inesperada"
     assert_output --partial "Deshaciendo"
+    refute_output --partial "no lo ha creado esta ejecución"
+    refute_output --partial "no se ha podido comprobar si es de esta ejecución"
     [ ! -e "$SILO/server1.qcow2" ]
     [ ! -e "$SILO/server1-vdb.qcow2" ]
     [ ! -e "$SILO/server1-vdg.qcow2" ]
@@ -2057,6 +2059,67 @@ PY
     assert_output --partial "${USUARIO}-server2"
     # Lo ha vuelto a crear el script
     [[ -d "$SILO/cloudinit-${USUARIO}-server2" ]]
+}
+
+@test "si otro alumno define el mismo nombre durante virt-install, el deshacer no toca su máquina" {
+    run bash "$SCRIPT" --prefijo demo server1 </dev/null
+    assert_success
+    rm -rf "$MOCK_STATE/dominios/demo-server1" "$SILO/demo-server1.qcow2" "$SILO/cloudinit-demo-server1"
+    : > "$MOCK_STATE/log"
+    MOCK_VIRT_INSTALL_YA_EN_USO_DE=/home/otro/imagenesMV/server1.qcow2 run bash "$SCRIPT" --prefijo demo server1 </dev/null
+    assert_failure
+    assert_output --partial "dominio 'demo-server1': no lo ha creado esta ejecución"
+    [ "$(cat "$MOCK_STATE/dominios/demo-server1/estado")" = running ]
+    grep -qx /home/otro/imagenesMV/server1.qcow2 "$MOCK_STATE/dominios/demo-server1/discos"
+    run grep -E '^virsh (destroy|undefine) demo-server1' "$MOCK_STATE/log"
+    assert_failure
+    [[ ! -e "$SILO/demo-server1.qcow2" ]]
+}
+
+@test "un disco que aparece mientras se crea el clúster: error 21, sin tocarlo ni sus ficheros cloud-init" {
+    mkdir -p "$SILO/cloudinit-${USUARIO}-server2"
+    echo de-la-otra > "$SILO/cloudinit-${USUARIO}-server2/notas.txt"
+    MOCK_UNDEFINE_CREA="$SILO/server2.qcow2" run bash "$SCRIPT" --gluster-cluster </dev/null
+    assert_failure 21
+    assert_output --partial "El disco '$SILO/server2.qcow2' acaba de aparecer"
+    [ "$(cat "$SILO/server2.qcow2")" = ajeno ]
+    [ "$(cat "$SILO/cloudinit-${USUARIO}-server2/notas.txt")" = de-la-otra ]
+    [[ ! -e "$SILO/server1.qcow2" ]]
+}
+
+@test "una máquina tuya que aparece antes de crear el nodo no se elimina al deshacer" {
+    : > "$SILO/a-mano.qcow2"
+    MOCK_UNDEFINE_DEFINE="${USUARIO}-server1:$SILO/a-mano.qcow2" run bash "$SCRIPT" --gluster-cluster </dev/null
+    assert_failure
+    [ "$(cat "$MOCK_STATE/dominios/${USUARIO}-server1/estado")" = running ]
+    run grep -E "^virsh (destroy|undefine) ${USUARIO}-server1" "$MOCK_STATE/log"
+    assert_failure
+    [[ ! -e "$SILO/server1.qcow2" ]]
+}
+
+@test "si al deshacer no se puede comprobar de quién es la máquina, no se toca y se conservan sus discos" {
+    MOCK_VIRT_INSTALL_FALLA_TARDE=1 MOCK_DOMBLKLIST_FALLA=1 run bash "$SCRIPT" --extra-disks server1 </dev/null
+    assert_failure
+    assert_output --partial "dominio '${USUARIO}-server1': no se ha podido comprobar si es de esta ejecución"
+    refute_output --partial "no lo ha creado esta ejecución"
+    assert_output --partial "$SCRIPT --eliminar server1"
+    [[ -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [[ -e "$SILO/server1.qcow2" && -e "$SILO/server1-vdb.qcow2" ]]
+}
+
+@test "los discos tienen los permisos que pone qemu-img, también con umask 002" {
+    ( umask 002 && bash "$SCRIPT" --extra-disks server1 </dev/null >/dev/null 2>&1 )
+    [ "$(ls -l "$SILO/server1.qcow2" | cut -c1-10)" = "-rw-r--r--" ]
+    [ "$(ls -l "$SILO/server1-vdb.qcow2" | cut -c1-10)" = "-rw-r--r--" ]
+}
+
+@test "si no se puede escribir el disco en el silo, no se culpa a otra ejecución" {
+    chmod a-w "$SILO"
+    run bash "$SCRIPT" server1 </dev/null
+    chmod u+w "$SILO"
+    assert_failure
+    refute_output --partial "acaba de aparecer"
+    [[ ! -e "$SILO/server1.qcow2" ]]
 }
 
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {

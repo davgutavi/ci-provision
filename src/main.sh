@@ -20,7 +20,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.3"
+VERSION="3.1.4"
 
 ########################################
 # Configuración general
@@ -204,8 +204,9 @@ error() {
 ########################################
 # Deshacer lo creado si la ejecución se interrumpe a medias
 #
-# Solo se eliminan los elementos creados por ESTA ejecución: los dominios y
-# los discos que el propio script acaba de crear. Nada preexistente se toca.
+# Solo se eliminan los elementos creados por ESTA ejecución: los dominios, los
+# discos y los ficheros cloud-init que el propio script acaba de crear. Nada
+# preexistente se toca.
 ########################################
 revertir_cambios() {
     if (( ${#DOMINIOS_CREADOS[@]} == 0 && ${#DISCOS_CREADOS[@]} == 0 )); then
@@ -215,11 +216,26 @@ revertir_cambios() {
     echo >&2
     echo "Deshaciendo lo que se había creado en esta ejecución:" >&2
 
-    local dominio disco rc cortado=false
+    local dominio disco rc cortado=false ajenos=()
     for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
         # Se registra antes de lanzar virt-install: puede que no llegara a definirlo
         rc=0
         virsh dominfo "$dominio" >/dev/null 2>&1 || rc=$?
+        if (( rc == 0 )); then
+            # Antes de eliminarlo, que sea de esta ejecución: otro alumno con el
+            # mismo prefijo puede haberlo definido entre la comprobación y
+            # virt-install. Si no se puede comprobar, no se toca, ni sus discos
+            # (podría estar usándolos).
+            if ! virsh domblklist "$dominio" --inactive >/dev/null 2>&1; then
+                echo "  - dominio '$dominio': no se ha podido comprobar si es de esta ejecución; no se toca" >&2
+                cortado=true
+                continue
+            elif ! dominio_en_silo "$dominio"; then
+                echo "  - dominio '$dominio': no lo ha creado esta ejecución (sus discos no están en tu silo); no se toca" >&2
+                ajenos+=( "$dominio" )
+                continue
+            fi
+        fi
         if (( rc == 0 )); then
             # Falla si ya estaba apagada, y eso no importa: solo cuenta si la
             # ha cortado una señal
@@ -247,6 +263,7 @@ revertir_cambios() {
         # podría estar usando. --eliminar lo comprueba todo y lo elimina.
         local maquinas=()
         for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
+            en_lista "$dominio" ${ajenos[@]+"${ajenos[@]}"} && continue
             maquinas+=( "${dominio#"${PREFIJO_DOMINIO}-"}" )
         done
         echo "  Se conservan los discos y los ficheros cloud-init de esta ejecución. Elimínalos con:" >&2
@@ -927,8 +944,11 @@ imprimir_comando() {
 crear_dominio() {
     local nombre="$1"
     # Se registra ANTES de lanzarlo: si virt-install define el dominio y luego
-    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo
-    DOMINIOS_CREADOS+=( "$nombre" )
+    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo. Salvo si ya
+    # existe: lo ha definido otra ejecución, y virt-install fallará por el nombre.
+    if ! virsh dominfo "$nombre" >/dev/null 2>&1; then
+        DOMINIOS_CREADOS+=( "$nombre" )
+    fi
     "${VIRT_INSTALL_CMD[@]}"
 }
 
@@ -1082,8 +1102,8 @@ Elige otro nombre para el disco principal."
     OBJ_FICHEROS=( "$DISCO_MAIN" ${EXTRAS[@]+"${EXTRAS[@]}"} )
 }
 
-# Crea una máquina: cloud-init, discos y dominio, registrándolo todo para el
-# rollback. Lo usan la máquina suelta, la base GlusterFS y cada nodo del clúster.
+# Crea una máquina: reserva sus discos, escribe los ficheros cloud-init, crea
+# los discos y el dominio, y lo registra todo para el rollback. Lo usan la máquina suelta, la base GlusterFS y cada nodo del clúster.
 #   crear_maquina DOMINIO HOSTNAME IP MODO DISCO IMAGEN_DE_PARTIDA [DISCO_EXTRA...]
 crear_maquina() {
     local vm="$1" host="$2" ip="$3" modo="$4" disco="$5" base="$6"
@@ -1091,6 +1111,12 @@ crear_maquina() {
     local -a extras=( "$@" )
     local d
 
+    # Los discos, lo primero: si otra ejecución los está creando a la vez, se
+    # para aquí, sin tocar sus ficheros cloud-init (generar_cloudinit los rehace)
+    reservar_disco "$disco"
+    for d in ${extras[@]+"${extras[@]}"}; do
+        reservar_disco "$d"
+    done
     generar_cloudinit "$vm" "$host" "$ip" "$modo"
     construir_comando "$vm" "$RAM_MB" "$VCPUS" "$disco" ${extras[@]+"${extras[@]}"}
 

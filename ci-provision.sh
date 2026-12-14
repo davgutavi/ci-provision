@@ -1607,9 +1607,32 @@ EOF
 ########################################
 # Creación de discos
 #
-# Todos los discos los crea el script; los registra en DISCOS_CREADOS antes
-# de crearlos, para que se eliminen si la ejecución falla a medias.
+# Todos los discos los crea el script, sobre un fichero que antes ha reservado
+# (reservar_disco) y anotado en DISCOS_CREADOS, para que se eliminen si la
+# ejecución falla a medias.
 ########################################
+
+# Reserva el fichero de un disco: lo crea vacío solo si no existe ('set -C'
+# abre con O_EXCL), así que dos ejecuciones a la vez nunca se quedan con el
+# mismo, y el deshacer solo borra lo que ha reservado esta. Con los permisos
+# que pondría qemu-img al crearlo (0644, menos lo que quite el umask): qemu-img
+# y cp los conservan al escribir sobre él.
+reservar_disco() {   # RUTA
+    local mascara err
+    mascara="$(printf '%04o' $(( 8#$(umask) | 8#022 )))"
+    if ! err="$( ( umask "$mascara"; set -C; : > "$1" ) 2>&1 )"; then
+        if [[ -e "$1" ]]; then
+            error 21 "El disco '$1' acaba de aparecer: otra ejecución del script lo está creando a la vez.
+No se ha tocado. Espera a que termine y comprueba lo que tienes con:
+  $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+        fi
+        # Otro fallo (permisos del silo, espacio): el del sistema, como lo
+        # daría qemu-img
+        echo "$err" >&2
+        return 1
+    fi
+    DISCOS_CREADOS+=( "$1" )
+}
 
 # Copia COW de una imagen que está en el mismo directorio del silo.
 # El respaldo se referencia con ruta relativa, como hace el manual, para que
@@ -1620,7 +1643,6 @@ crear_disco_cow() {
     local dir
     dir="$(dirname "$ruta")"
 
-    DISCOS_CREADOS+=( "$ruta" )
     (
         cd "$dir" && \
         qemu-img create -f qcow2 -b "$(basename "$base")" -F qcow2 "$(basename "$ruta")" "$tam" >/dev/null
@@ -1634,7 +1656,6 @@ crear_disco_cow() {
 crear_disco_copia() {
     local ruta="$1" origen="$2" tam="$3" vs
 
-    DISCOS_CREADOS+=( "$ruta" )
     cp "$origen" "$ruta"
     chmod u+w "$ruta"
 
@@ -1669,7 +1690,6 @@ origen_disco_principal() {   # IMAGEN
 crear_disco_vacio() {
     local ruta="$1" tam="$2"
 
-    DISCOS_CREADOS+=( "$ruta" )
     qemu-img create -f qcow2 "$ruta" "$tam" >/dev/null
 }
 
@@ -3366,7 +3386,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.3"
+VERSION="3.1.4"
 
 ########################################
 # Configuración general
@@ -3542,8 +3562,9 @@ error() {
 ########################################
 # Deshacer lo creado si la ejecución se interrumpe a medias
 #
-# Solo se eliminan los elementos creados por ESTA ejecución: los dominios y
-# los discos que el propio script acaba de crear. Nada preexistente se toca.
+# Solo se eliminan los elementos creados por ESTA ejecución: los dominios, los
+# discos y los ficheros cloud-init que el propio script acaba de crear. Nada
+# preexistente se toca.
 ########################################
 revertir_cambios() {
     if (( ${#DOMINIOS_CREADOS[@]} == 0 && ${#DISCOS_CREADOS[@]} == 0 )); then
@@ -3553,11 +3574,26 @@ revertir_cambios() {
     echo >&2
     echo "Deshaciendo lo que se había creado en esta ejecución:" >&2
 
-    local dominio disco rc cortado=false
+    local dominio disco rc cortado=false ajenos=()
     for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
         # Se registra antes de lanzar virt-install: puede que no llegara a definirlo
         rc=0
         virsh dominfo "$dominio" >/dev/null 2>&1 || rc=$?
+        if (( rc == 0 )); then
+            # Antes de eliminarlo, que sea de esta ejecución: otro alumno con el
+            # mismo prefijo puede haberlo definido entre la comprobación y
+            # virt-install. Si no se puede comprobar, no se toca, ni sus discos
+            # (podría estar usándolos).
+            if ! virsh domblklist "$dominio" --inactive >/dev/null 2>&1; then
+                echo "  - dominio '$dominio': no se ha podido comprobar si es de esta ejecución; no se toca" >&2
+                cortado=true
+                continue
+            elif ! dominio_en_silo "$dominio"; then
+                echo "  - dominio '$dominio': no lo ha creado esta ejecución (sus discos no están en tu silo); no se toca" >&2
+                ajenos+=( "$dominio" )
+                continue
+            fi
+        fi
         if (( rc == 0 )); then
             # Falla si ya estaba apagada, y eso no importa: solo cuenta si la
             # ha cortado una señal
@@ -3585,6 +3621,7 @@ revertir_cambios() {
         # podría estar usando. --eliminar lo comprueba todo y lo elimina.
         local maquinas=()
         for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
+            en_lista "$dominio" ${ajenos[@]+"${ajenos[@]}"} && continue
             maquinas+=( "${dominio#"${PREFIJO_DOMINIO}-"}" )
         done
         echo "  Se conservan los discos y los ficheros cloud-init de esta ejecución. Elimínalos con:" >&2
@@ -4265,8 +4302,11 @@ imprimir_comando() {
 crear_dominio() {
     local nombre="$1"
     # Se registra ANTES de lanzarlo: si virt-install define el dominio y luego
-    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo
-    DOMINIOS_CREADOS+=( "$nombre" )
+    # falla (o llega un Ctrl+C), el rollback tiene que eliminarlo. Salvo si ya
+    # existe: lo ha definido otra ejecución, y virt-install fallará por el nombre.
+    if ! virsh dominfo "$nombre" >/dev/null 2>&1; then
+        DOMINIOS_CREADOS+=( "$nombre" )
+    fi
     "${VIRT_INSTALL_CMD[@]}"
 }
 
@@ -4420,8 +4460,8 @@ Elige otro nombre para el disco principal."
     OBJ_FICHEROS=( "$DISCO_MAIN" ${EXTRAS[@]+"${EXTRAS[@]}"} )
 }
 
-# Crea una máquina: cloud-init, discos y dominio, registrándolo todo para el
-# rollback. Lo usan la máquina suelta, la base GlusterFS y cada nodo del clúster.
+# Crea una máquina: reserva sus discos, escribe los ficheros cloud-init, crea
+# los discos y el dominio, y lo registra todo para el rollback. Lo usan la máquina suelta, la base GlusterFS y cada nodo del clúster.
 #   crear_maquina DOMINIO HOSTNAME IP MODO DISCO IMAGEN_DE_PARTIDA [DISCO_EXTRA...]
 crear_maquina() {
     local vm="$1" host="$2" ip="$3" modo="$4" disco="$5" base="$6"
@@ -4429,6 +4469,12 @@ crear_maquina() {
     local -a extras=( "$@" )
     local d
 
+    # Los discos, lo primero: si otra ejecución los está creando a la vez, se
+    # para aquí, sin tocar sus ficheros cloud-init (generar_cloudinit los rehace)
+    reservar_disco "$disco"
+    for d in ${extras[@]+"${extras[@]}"}; do
+        reservar_disco "$d"
+    done
     generar_cloudinit "$vm" "$host" "$ip" "$modo"
     construir_comando "$vm" "$RAM_MB" "$VCPUS" "$disco" ${extras[@]+"${extras[@]}"}
 
