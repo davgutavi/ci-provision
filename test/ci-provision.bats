@@ -2122,6 +2122,70 @@ PY
     [[ ! -e "$SILO/server1.qcow2" ]]
 }
 
+@test "--eliminar-todo: si libvirt deja de responder a mitad, error 38 y no se borra ningún disco" {
+    run bash "$SCRIPT" server1
+    assert_success
+    MOCK_LIST_ALL_FALLA=1 run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_failure 38
+    assert_output --partial "No se ha eliminado nada"
+    [ -e "$SILO/server1.qcow2" ]
+    dominio_existe "${USUARIO}-server1"
+}
+
+@test "--eliminar-todo: si no se pueden consultar los discos de otra máquina, error 38 y su disco sigue ahí" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    MOCK_DOMBLKLIST_FALLA_DE=SERVIDOR-A-MANO run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_failure 38
+    assert_output --partial "SERVIDOR-A-MANO"
+    [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "--eliminar no borra una imagen base si no puede leer de qué es copia otro disco" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 copia.qcow2 >/dev/null)
+    chmod 000 "$SILO/copia.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    chmod 644 "$SILO/copia.qcow2"
+    assert_failure 38
+    assert_output --partial "copia.qcow2"
+    assert_output --partial "No se ha eliminado nada"
+    [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
+}
+
+@test "un disco que no se puede leer y que se elimina no lo impide" {
+    run bash "$SCRIPT" server1
+    assert_success
+    chmod 000 "$SILO/server1.qcow2"
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    ! dominio_existe "${USUARIO}-server1"
+    [ ! -e "$SILO/server1.qcow2" ]
+}
+
+@test "--eliminar-todo: un disco suelto que no se puede leer para la eliminación (podría ser copia de otro)" {
+    run bash "$SCRIPT" server1
+    assert_success
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    chmod 000 "$SILO/suelto.qcow2"
+    run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    chmod 644 "$SILO/suelto.qcow2"
+    assert_failure 38
+    assert_output --partial "suelto.qcow2"
+    [ -e "$SILO/server1.qcow2" ] && [ -e "$SILO/suelto.qcow2" ]
+    dominio_existe "${USUARIO}-server1"
+}
+
+@test "una máquina que desaparece entre la lista y la consulta de sus discos se salta" {
+    run bash "$SCRIPT" server1
+    assert_success
+    MOCK_LIST_FANTASMA=YA-NO-ESTA run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    ! dominio_existe "${USUARIO}-server1"
+    [ ! -e "$SILO/server1.qcow2" ]
+}
+
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {
     run bash "$SCRIPT" server1
     assert_success

@@ -57,16 +57,27 @@ otro script), repite el comando añadiendo --si."
 # Dominios "vecinos": TODOS los del servidor que no son objetivo de esta
 # ejecución. Cualquiera de ellos podría estar usando un fichero de este silo
 # (una máquina hecha a mano con otro nombre, otro prefijo, otro usuario...).
-# De cada uno se anotan sus discos, para saber quién usa cada fichero.
+# De cada uno se anotan sus discos, para saber quién usa cada fichero. Si
+# libvirt no contesta, se para: sin el mapa, cualquier disco parecería libre.
 declare -A DISCO_USADO_POR=()   # fichero → dominio vecino que lo usa
 cargar_dominios_vecinos() {
     local lista d f salida
     DISCO_USADO_POR=()
-    lista="$(virsh list --all --name 2>/dev/null || true)"
+    if ! lista="$(virsh list --all --name 2>/dev/null)"; then
+        error 38 "No se ha podido consultar a libvirt qué máquinas hay en el servidor.
+Sin eso no se sabe qué discos están en uso. No se ha eliminado nada.
+Vuelve a intentarlo dentro de un momento; si sigue fallando, avisa a tu profesor."
+    fi
     while IFS= read -r d; do
         if [[ -z "$d" ]]; then continue; fi
         if en_lista "$d" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"}; then continue; fi
-        salida="$(virsh domblklist "$d" --inactive 2>/dev/null || true)"
+        if ! salida="$(virsh domblklist "$d" --inactive 2>/dev/null)"; then
+            # Puede que la haya eliminado alguien entre las dos consultas
+            if ! virsh dominfo "$d" >/dev/null 2>&1; then continue; fi
+            error 38 "No se ha podido consultar a libvirt qué discos usa la máquina '$d'.
+Sin eso no se sabe si usa alguno de tus discos. No se ha eliminado nada.
+Vuelve a intentarlo dentro de un momento; si sigue fallando, avisa a tu profesor."
+        fi
         while IFS= read -r f; do
             if [[ -n "$f" && -z "${DISCO_USADO_POR[$f]:-}" ]]; then
                 DISCO_USADO_POR[$f]="$d"
@@ -106,23 +117,32 @@ dominio_en_silo() {   # DOMINIO
 # por fichero), y todo lo demás se calcula sobre ese mapa.
 ########################################
 declare -A RESPALDO=()     # fichero del silo → ruta de su imagen base
+ILEGIBLES=()               # ficheros del silo cuya imagen base no se ha podido leer
 RESPALDOS_CARGADOS=false
 
 cargar_respaldos() {
     if $RESPALDOS_CARGADOS; then return 0; fi
-    local f
+    local f b
     for f in "$SILO_DIR"/*.qcow2 "$SILO_DIR"/*.img; do
         [[ -f "$f" ]] || continue
-        RESPALDO[$f]="$(leer_respaldo "$f")"
+        if b="$(leer_respaldo "$f")"; then
+            RESPALDO[$f]="$b"
+        elif [[ -f "$f" ]]; then
+            # (si ya no existe, lo ha eliminado otra ejecución: no cuenta)
+            RESPALDO[$f]=""
+            ILEGIBLES+=( "$f" )
+        fi
     done
     RESPALDOS_CARGADOS=true
 }
 
 # Imagen base de un fichero (ruta completa), o nada. Las rutas relativas son
-# relativas al directorio del propio fichero, como las interpreta qemu.
+# relativas al directorio del propio fichero, como las interpreta qemu. Falla
+# si qemu-img no puede leer el fichero: entonces no se sabe de qué es copia.
 leer_respaldo() {   # FICHERO
-    local b
-    b="$(qemu-img info -U --output=json "$1" 2>/dev/null | jq -r '."backing-filename" // empty' 2>/dev/null || true)"
+    local info b
+    info="$(qemu-img info -U --output=json "$1" 2>/dev/null)" || return 1
+    b="$(jq -r '."backing-filename" // empty' <<< "$info" 2>/dev/null)" || return 1
     if [[ -z "$b" ]]; then return 0; fi
     if [[ "$b" != /* ]]; then
         b="$(dirname "$1")/$b"
@@ -180,6 +200,20 @@ filtrar_borrables() {   # FICHERO...
             done
         done
     done
+
+    # Un fichero que se conserva y cuya imagen base no se ha podido leer podría
+    # ser copia de alguno de los que se van a eliminar
+    if (( ${#cand[@]} > 0 )); then
+        for f in ${ILEGIBLES[@]+"${ILEGIBLES[@]}"}; do
+            if [[ -z "${cand[$f]:-}" ]]; then
+                error 38 "No se ha podido leer el disco '$f' (qemu-img info).
+Sin eso no se sabe de qué imagen es copia, y podría serlo de alguna de las que
+se iban a eliminar. No se ha eliminado nada. Mira sus permisos con:
+  ls -l $f
+Si no sabes arreglarlo, avisa a tu profesor."
+            fi
+        done
+    fi
 
     for f in "$@"; do
         if [[ -n "${cand[$f]:-}" ]]; then BORRABLES+=( "$f" ); fi

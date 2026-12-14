@@ -181,6 +181,15 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   la recibe igual, y el resumen lo marca.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
+- Lo que decide qué se borra falla en cerrado: si `virsh list --all`, el
+  `virsh domblklist` de una máquina que sigue existiendo o el `qemu-img info`
+  de un disco del silo fallan, no se sabe qué discos están en uso ni de qué es
+  copia cada uno, y se para con el error 38 antes de eliminar nada
+  (`cargar_dominios_vecinos` y `filtrar_borrables`). Una máquina que ya no
+  existe al consultar sus discos se salta, y un disco ilegible que también se
+  elimina no bloquea. En `--eliminar-todo` los discos de las máquinas se
+  deciden antes que los sueltos, así que un disco suelto ilegible lo para.
+  `--listar` y los menús no se paran: si libvirt falla, no muestran máquinas.
 - Dos ejecuciones a la vez. El deshacer solo elimina lo que ha creado la suya:
   cada disco se reserva al empezar `crear_maquina`, antes de los ficheros
   cloud-init, creándolo vacío con `set -C` (falla si ya existe: error 21);

@@ -57,7 +57,7 @@ respaldo_de() {   # FICHERO
     if $RESPALDOS_CARGADOS; then
         b="${RESPALDO[$1]:-}"
     else
-        b="$(leer_respaldo "$1")"
+        b="$(leer_respaldo "$1")" || b=""
     fi
     if [[ -n "$b" ]]; then
         basename "$b"
