@@ -152,7 +152,46 @@ cargar_respaldos() {
             ILEGIBLE[$f]="${b%%$'\n'*}"
         fi
     done
+    if (( ${#ILEGIBLE[@]} > 0 )); then
+        respaldos_desde_libvirt
+    fi
     RESPALDOS_CARGADOS=true
+}
+
+# Mientras una máquina está encendida, libvirt se queda con sus discos (y con
+# los permisos que tuvieran: si eran 0600, el alumno ya no puede leerlos). Pero
+# libvirt sabe de qué es copia cada uno: en 'virsh dumpxml' de una máquina
+# encendida, cada disco lleva su cadena (<source file> y, dentro de cada
+# <backingStore>, la imagen de la que es copia). Con eso se completan los
+# ilegibles. Si algo falla, se quedan como ilegibles (y filtrar_borrables para).
+respaldos_desde_libvirt() {
+    local lista d xml f b
+    lista="$(virsh list --name 2>/dev/null)" || return 0
+    while IFS= read -r d; do
+        [[ -n "$d" ]] || continue
+        xml="$(virsh dumpxml "$d" 2>/dev/null)" || continue
+        while IFS=$'\t' read -r f b; do
+            if [[ -n "$f" && -n "${ILEGIBLE[$f]+x}" ]]; then
+                RESPALDO[$f]="$b"
+                unset 'ILEGIBLE[$f]'
+            fi
+        done < <(cadenas_de_dumpxml <<< "$xml")
+    done <<< "$lista"
+}
+
+# De un 'virsh dumpxml', "FICHERO<TAB>IMAGEN_BASE" por cada fichero de la cadena
+# de cada disco (la imagen base, vacía al final de la cadena)
+cadenas_de_dumpxml() {
+    awk '
+        /<disk / { en = ($0 ~ /device=.disk./); n = 0; next }
+        /<\/disk>/ {
+            for (i = 1; i <= n; i++) printf "%s\t%s\n", c[i], (i < n ? c[i + 1] : "")
+            en = 0; n = 0; next
+        }
+        en && match($0, /<source file=.[^"\047]*/) {
+            c[++n] = substr($0, RSTART + 14, RLENGTH - 14)
+        }
+    '
 }
 
 # Imagen base de un fichero (ruta completa), o nada. Las rutas relativas son

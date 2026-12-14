@@ -189,7 +189,13 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   `--limpiar` y `--base`). Si falla el `domblklist` de una máquina, solo se
   salta si una nueva `virsh list --all` ya no la tiene (otro alumno la acaba
   de eliminar); un fallo de `dominfo` no sirve, porque con libvirt caído
-  fallan las dos. Un disco ilegible bloquea solo si se va a borrar algo y él
+  fallan las dos. Mientras una máquina está encendida, libvirt se queda con
+  sus discos (`dynamic_ownership`): un disco con permisos 0600 (umask 077, o
+  hecho a mano así) queda en `libvirt-qemu:kvm` y el alumno no puede leerlo
+  (comprobado en los servidores, 14-dic-2026). Para esos, de qué es copia cada
+  fichero se toma de la cadena que da `virsh dumpxml` de las máquinas
+  encendidas (`respaldos_desde_libvirt`), solo si hay ilegibles. Un disco
+  ilegible que no está en ninguna cadena bloquea solo si se va a borrar algo y él
   se conserva: si también se elimina, no; y al crear sin `--limpiar`
   (`SOLO_CONSULTA=true`), tampoco. En `--eliminar-todo` los discos de las
   máquinas se deciden antes que los sueltos, así que un disco suelto ilegible

@@ -2252,6 +2252,32 @@ PY
     [ ! -e "$SILO/roto.qcow2" ] && [ -e "$SILO/gluster-base.qcow2" ]
 }
 
+@test "el disco ilegible de una máquina encendida no impide eliminar: libvirt dice de qué es copia" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    chmod 000 "$SILO/amano.qcow2"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    run bash "$SCRIPT" --si --eliminar suelto </dev/null
+    chmod 644 "$SILO/amano.qcow2"
+    assert_success
+    [ ! -e "$SILO/suelto.qcow2" ] && [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "la imagen base de un disco ilegible de una máquina encendida se conserva, por lo que dice libvirt" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 copia.qcow2 >/dev/null)
+    definir_dominio SERVIDOR-A-MANO running "$SILO/copia.qcow2"
+    echo "$SILO/copia.qcow2 $SILO/gluster-base.qcow2 $SILO/noble-server-cloudimg-amd64.img" \
+        > "$MOCK_STATE/dominios/SERVIDOR-A-MANO/cadena"
+    chmod 000 "$SILO/copia.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    chmod 644 "$SILO/copia.qcow2"
+    assert_output --partial "gluster-base.qcow2: es la imagen base de copia.qcow2, que se conserva"
+    refute_output --partial "No se ha podido leer"
+    [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
+}
+
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {
     run bash "$SCRIPT" server1
     assert_success

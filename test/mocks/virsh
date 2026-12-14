@@ -42,6 +42,9 @@
 #   MOCK_LIST_FANTASMA=DOMINIO  'virsh list' incluye ese dominio hasta que se piden sus
 #                            discos, que falla: otro alumno lo acaba de eliminar
 #   MOCK_DOMINFO_FALLA_DE=DOMINIO  'virsh dominfo' de ese dominio falla aunque exista
+#
+# 'dumpxml' de un dominio encendido da sus discos con su cadena de imágenes: la
+# del fichero 'cadena' del dominio, si lo tiene ("DISCO BASE ..." por línea).
 #   MOCK_UNDEFINE_CREA=RUTA  tras el primer 'virsh undefine', otra ejecución crea ese
 #                            fichero (con el texto "ajeno")
 #   MOCK_UNDEFINE_DEFINE="DOMINIO:DISCO"  tras el primer 'virsh undefine', otra
@@ -185,7 +188,36 @@ case "$cmd" in
         if [[ "$(cat "$(dom_dir "$1")/estado")" == "running" && -f "$(dom_dir "$1")/on_reboot_vivo" ]]; then
             r="$(cat "$(dom_dir "$1")/on_reboot_vivo")"
         fi
-        printf "<domain type='kvm'>\n  <name>%s</name>\n  <on_poweroff>destroy</on_poweroff>\n  <on_reboot>%s</on_reboot>\n  <on_crash>destroy</on_crash>\n</domain>\n" "$1" "$r"
+        printf "<domain type='kvm'>\n  <name>%s</name>\n  <on_poweroff>destroy</on_poweroff>\n  <on_reboot>%s</on_reboot>\n  <on_crash>destroy</on_crash>\n" "$1" "$r"
+        # Encendida, cada disco con su cadena, como libvirt: la del fichero
+        # 'cadena' del dominio ("DISCO BASE BASE_DE_LA_BASE..." por línea) o,
+        # si no está, el disco solo
+        if [[ "$(cat "$(dom_dir "$1")/estado")" == "running" ]]; then
+            printf '  <devices>\n'
+            while IFS= read -r d; do
+                [[ -n "$d" ]] || continue
+                cadena="$d"
+                if [[ -f "$(dom_dir "$1")/cadena" ]]; then
+                    linea="$(grep -m1 -F -- "$d " "$(dom_dir "$1")/cadena" || true)"
+                    [[ -n "$linea" ]] && cadena="$linea"
+                fi
+                printf "    <disk type='file' device='disk'>\n"
+                cierre=""
+                primero=true
+                for f in $cadena; do
+                    if $primero; then
+                        printf "      <source file='%s' index='1'/>\n" "$f"
+                        primero=false
+                    else
+                        printf "      <backingStore type='file' index='2'>\n        <format type='qcow2'/>\n        <source file='%s'/>\n" "$f"
+                        cierre+="      </backingStore>\n"
+                    fi
+                done
+                printf "      <backingStore/>\n${cierre}      <target dev='vda' bus='virtio'/>\n    </disk>\n"
+            done < "$(dom_dir "$1")/discos"
+            printf '  </devices>\n'
+        fi
+        printf '</domain>\n'
         exit 0 ;;
 
     destroy)
