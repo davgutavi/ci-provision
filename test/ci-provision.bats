@@ -2142,6 +2142,67 @@ PY
     [ -e "$SILO/amano.qcow2" ]
 }
 
+@test "--eliminar-todo no borra el disco que otra máquina tiene conectado en caliente" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    qemu-img create -f qcow2 "$SILO/caliente.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    echo "$SILO/caliente.qcow2" > "$MOCK_STATE/dominios/SERVIDOR-A-MANO/discos_caliente"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_success
+    assert_output --partial "caliente.qcow2: lo usa la máquina 'SERVIDOR-A-MANO'"
+    [ -e "$SILO/caliente.qcow2" ] && [ -e "$SILO/amano.qcow2" ] && [ ! -e "$SILO/suelto.qcow2" ]
+}
+
+@test "--eliminar-todo no borra el disco que otra máquina va a usar al arrancar (conectado con --config)" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    qemu-img create -f qcow2 "$SILO/siguiente.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    echo "$SILO/siguiente.qcow2" > "$MOCK_STATE/dominios/SERVIDOR-A-MANO/discos_config"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_success
+    assert_output --partial "siguiente.qcow2: lo usa la máquina 'SERVIDOR-A-MANO'"
+    [ -e "$SILO/siguiente.qcow2" ] && [ ! -e "$SILO/suelto.qcow2" ]
+}
+
+@test "--eliminar-todo: si no se puede consultar la definición guardada de otra máquina, error 38 y su disco sigue ahí" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    qemu-img create -f qcow2 "$SILO/siguiente.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    echo "$SILO/siguiente.qcow2" > "$MOCK_STATE/dominios/SERVIDOR-A-MANO/discos_config"
+    MOCK_DOMBLKLIST_INACTIVE_FALLA_DE=SERVIDOR-A-MANO run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_failure 38
+    assert_output --partial "qué discos usa la máquina 'SERVIDOR-A-MANO'"
+    assert_output --partial "Error de libvirt: error: Timed out"
+    [ -e "$SILO/siguiente.qcow2" ] && [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "--eliminar-todo no borra el disco con espacios en el nombre que usa otra máquina" {
+    qemu-img create -f qcow2 "$SILO/mi disco.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO "shut off" "$SILO/mi disco.qcow2"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_success
+    assert_output --partial "mi disco.qcow2: lo usa la máquina 'SERVIDOR-A-MANO'"
+    [ -e "$SILO/mi disco.qcow2" ] && [ ! -e "$SILO/suelto.qcow2" ]
+}
+
+@test "--listar y --eliminar: los discos de una máquina con espacios en el nombre o conectados en caliente" {
+    qemu-img create -f qcow2 "$SILO/mi disco.qcow2" 1G >/dev/null
+    qemu-img create -f qcow2 "$SILO/caliente.qcow2" 1G >/dev/null
+    definir_dominio "${USUARIO}-amano" running "$SILO/mi disco.qcow2"
+    echo "$SILO/caliente.qcow2" > "$MOCK_STATE/dominios/${USUARIO}-amano/discos_caliente"
+    run bash "$SCRIPT" --listar
+    assert_success
+    assert_output --regexp "${USUARIO}-amano +en ejecución .*mi disco\.qcow2 \+ 1 discos extra"
+    refute_output --partial "caliente.qcow2"
+    run bash "$SCRIPT" --si --eliminar amano </dev/null
+    assert_success
+    ! dominio_existe "${USUARIO}-amano"
+    [ ! -e "$SILO/mi disco.qcow2" ] && [ ! -e "$SILO/caliente.qcow2" ]
+}
+
 @test "--eliminar no borra una imagen base si no puede leer de qué es copia otro disco" {
     run bash "$SCRIPT" --glusterfs gluster-base
     assert_success

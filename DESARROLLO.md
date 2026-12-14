@@ -195,6 +195,13 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   máquinas se deciden antes que los sueltos, así que un disco suelto ilegible
   lo para. `--listar` y los menús no se paran: si libvirt falla, no muestran
   máquinas.
+- Qué discos usa una máquina lo dice `discos_de_libvirt`, la única lectura
+  (la usan la protección del borrado, `dominio_en_silo` y `discos_de_dominio`).
+  Une las dos definiciones: un disco conectado en caliente sin `--persistent`
+  solo está en la activa (`virsh domblklist`), y uno conectado con `--config`,
+  solo en la guardada (`--inactive`). La ruta es todo lo que sigue a la
+  columna `Target`, porque un fichero hecho a mano puede tener espacios. Si
+  falla cualquiera de las dos consultas, falla.
 - Los discos de las máquinas encendidas. Mientras una máquina está encendida,
   libvirt se queda con sus discos (`dynamic_ownership`): un disco con permisos
   0600 (umask 077, o hecho a mano así) queda en `libvirt-qemu:kvm` y el alumno

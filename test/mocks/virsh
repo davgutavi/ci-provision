@@ -37,6 +37,7 @@
 #   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
 #   MOCK_DOMBLKLIST_FALLA=1  'virsh domblklist' falla (libvirt no responde)
 #   MOCK_DOMBLKLIST_FALLA_DE=DOMINIO  igual, solo para ese dominio
+#   MOCK_DOMBLKLIST_INACTIVE_FALLA_DE=DOMINIO  solo falla 'domblklist --inactive' de ese dominio
 #   MOCK_LIST_ALL_FALLA=1    'virsh list --all' falla (libvirt deja de responder después de
 #                            la comprobación inicial, que usa 'virsh list --name')
 #   MOCK_LIST_FANTASMA=DOMINIO  'virsh list' incluye ese dominio hasta que se piden sus
@@ -51,6 +52,11 @@
 # ("DISCO BASE BASE_DE_LA_BASE..." por línea), cada disco de ese fichero lleva
 # su cadena de imágenes, cerrada con un <backingStore/> vacío, como libvirt. Sin
 # él, o apagado, los discos van sin cadena (como libvirt con la máquina apagada).
+#
+# 'domblklist' da los discos del fichero 'discos' del dominio y, además, los de
+# 'discos_caliente' en la definición activa mientras está encendido (conectados
+# sin --persistent) y los de 'discos_config' en la guardada (conectados con
+# --config; con el dominio apagado, también en la activa).
 #
 # 'domiflist' da una sola interfaz, con una MAC fija para cada nombre de dominio
 # (la misma que pone el ip simulado en la tabla ARP).
@@ -315,6 +321,10 @@ case "$cmd" in
         fi
         inactive=false
         [[ "${2:-}" == "--inactive" ]] && inactive=true
+        if $inactive && [[ "${MOCK_DOMBLKLIST_INACTIVE_FALLA_DE:-}" == "$vm" ]]; then
+            echo "error: Timed out during operation: cannot acquire state change lock" >&2
+            exit 1
+        fi
         printf ' Target   Source\n'
         printf -- '-----------------------------------------------------\n'
         i=0
@@ -322,7 +332,16 @@ case "$cmd" in
             [[ -z "$d" ]] && continue
             printf ' vd%s      %s\n' "$(printf "\\$(printf '%03o' $(( 97 + i )))")" "$d"
             i=$(( i + 1 ))
-        done < "$(dom_dir "$vm")/discos"
+        done < <(cat "$(dom_dir "$vm")/discos"
+                 # Solo en la definición activa (conectados en caliente, mientras
+                 # está encendida) o solo en la guardada (conectados con --config)
+                 if $inactive; then
+                     cat "$(dom_dir "$vm")/discos_config" 2>/dev/null
+                 elif [[ "$(cat "$(dom_dir "$vm")/estado")" == "running" ]]; then
+                     cat "$(dom_dir "$vm")/discos_caliente" 2>/dev/null
+                 else
+                     cat "$(dom_dir "$vm")/discos_config" 2>/dev/null
+                 fi)
         # Como en los servidores reales: la definición persistente ya no tiene
         # la ISO (salvo con iso_persistente), pero la activa sí hasta que se expulsa
         if $inactive; then
