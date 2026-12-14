@@ -189,18 +189,24 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   `--limpiar` y `--base`). Si falla el `domblklist` de una máquina, solo se
   salta si una nueva `virsh list --all` ya no la tiene (otro alumno la acaba
   de eliminar); un fallo de `dominfo` no sirve, porque con libvirt caído
-  fallan las dos. Mientras una máquina está encendida, libvirt se queda con
-  sus discos (`dynamic_ownership`): un disco con permisos 0600 (umask 077, o
-  hecho a mano así) queda en `libvirt-qemu:kvm` y el alumno no puede leerlo
-  (comprobado en los servidores, 14-dic-2026). Para esos, de qué es copia cada
-  fichero se toma de la cadena que da `virsh dumpxml` de las máquinas
-  encendidas (`respaldos_desde_libvirt`), solo si hay ilegibles. Un disco
-  ilegible que no está en ninguna cadena bloquea solo si se va a borrar algo y él
+  fallan las dos. Un disco ilegible bloquea solo si se va a borrar algo y él
   se conserva: si también se elimina, no; y al crear sin `--limpiar`
   (`SOLO_CONSULTA=true`), tampoco. En `--eliminar-todo` los discos de las
   máquinas se deciden antes que los sueltos, así que un disco suelto ilegible
   lo para. `--listar` y los menús no se paran: si libvirt falla, no muestran
   máquinas.
+- Los discos de las máquinas encendidas. Mientras una máquina está encendida,
+  libvirt se queda con sus discos (`dynamic_ownership`): un disco con permisos
+  0600 (umask 077, o hecho a mano así) queda en `libvirt-qemu:kvm` y el alumno
+  no puede leerlo con `qemu-img` (comprobado en los servidores, 14-dic-2026).
+  Si hay discos ilegibles, `respaldos_desde_libvirt` toma de `virsh dumpxml` de
+  cada máquina encendida la cadena de cada disco (`cadenas_de_dumpxml`). Que el
+  último de la cadena no es copia de nada solo se da por sabido si libvirt la
+  cierra con un `<backingStore/>` vacío: una máquina que se apaga mientras se
+  consulta da sus discos sin cadena, y siguen ilegibles. Lo que va dentro de
+  `<mirror>` (una copia de bloque en curso) no cuenta, y las rutas se pasan de
+  XML a texto (`&amp;`, `&apos;`…). Un disco ilegible que no está en ninguna
+  cadena sigue con lo dicho en el punto anterior.
 - Dos ejecuciones a la vez. El deshacer solo elimina lo que ha creado la suya:
   cada disco se reserva al empezar `crear_maquina`, antes de los ficheros
   cloud-init, creándolo vacío con `set -C` (falla si ya existe: error 21);

@@ -180,16 +180,33 @@ respaldos_desde_libvirt() {
 }
 
 # De un 'virsh dumpxml', "FICHERO<TAB>IMAGEN_BASE" por cada fichero de la cadena
-# de cada disco (la imagen base, vacía al final de la cadena)
+# de cada disco. Que el último de la cadena no es copia de nada solo se sabe si
+# libvirt la cierra con un <backingStore/> vacío: sin él (una máquina apagada,
+# o que se apaga mientras se consulta, no da la cadena), el último no sale y
+# sigue sin saberse de qué es copia. Lo que hay dentro de <mirror> (una copia
+# de bloque en curso) no es de la cadena. Las rutas vienen escritas en XML
+# (&amp; por &, &apos; por ', etc.).
 cadenas_de_dumpxml() {
     awk '
-        /<disk / { en = ($0 ~ /device=.disk./); n = 0; next }
+        function texto(s) {
+            gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s)
+            gsub(/&quot;/, "\"", s); gsub(/&apos;/, "\047", s)
+            gsub(/&amp;/, "\\&", s)
+            return s
+        }
+        /<disk / { en = ($0 ~ /device=.disk./); n = 0; cerrada = 0; espejo = 0; next }
         /<\/disk>/ {
-            for (i = 1; i <= n; i++) printf "%s\t%s\n", c[i], (i < n ? c[i + 1] : "")
+            for (i = 1; i < n; i++) printf "%s\t%s\n", c[i], c[i + 1]
+            if (n > 0 && cerrada) printf "%s\t\n", c[n]
             en = 0; n = 0; next
         }
-        en && match($0, /<source file=.[^"\047]*/) {
-            c[++n] = substr($0, RSTART + 14, RLENGTH - 14)
+        !en { next }
+        /<mirror[ >]/ { if ($0 !~ /\/>[[:space:]]*$/) espejo = 1; next }
+        /<\/mirror>/ { espejo = 0; next }
+        espejo { next }
+        /<backingStore\/>/ { cerrada = 1; next }
+        match($0, /<source file=.[^"\047]*/) {
+            c[++n] = texto(substr($0, RSTART + 14, RLENGTH - 14))
         }
     '
 }

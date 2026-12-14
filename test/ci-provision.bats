@@ -2255,6 +2255,7 @@ PY
 @test "el disco ilegible de una máquina encendida no impide eliminar: libvirt dice de qué es copia" {
     qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
     definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    echo "$SILO/amano.qcow2" > "$MOCK_STATE/dominios/SERVIDOR-A-MANO/cadena"
     chmod 000 "$SILO/amano.qcow2"
     qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
     run bash "$SCRIPT" --si --eliminar suelto </dev/null
@@ -2276,6 +2277,68 @@ PY
     assert_output --partial "gluster-base.qcow2: es la imagen base de copia.qcow2, que se conserva"
     refute_output --partial "No se ha podido leer"
     [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
+}
+
+@test "si libvirt no da la cadena de un disco ilegible (la máquina se apaga mientras se consulta), error 38 y la imagen base sigue ahí" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 copia.qcow2 >/dev/null)
+    definir_dominio SERVIDOR-A-MANO running "$SILO/copia.qcow2"
+    chmod 000 "$SILO/copia.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    chmod 644 "$SILO/copia.qcow2"
+    assert_failure 38
+    assert_output --partial "No se ha podido leer el disco '$SILO/copia.qcow2'"
+    [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
+}
+
+@test "si todos los discos se pueden leer, no se consulta la cadena a libvirt" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    : > "$MOCK_STATE/log"
+    run bash "$SCRIPT" --si --eliminar suelto </dev/null
+    assert_success
+    [ ! -e "$SILO/suelto.qcow2" ]
+    run grep -c '^virsh dumpxml' "$MOCK_STATE/log"
+    assert_output "0"
+}
+
+@test "la cadena de un dumpxml: solo los discos, cerrada por libvirt, sin la copia de bloque y con las rutas en claro" {
+    # shellcheck source=/dev/null
+    source <(sed -n '/^cadenas_de_dumpxml() {/,/^}/p' "$REPO_DIR/lib/limpieza.sh")
+    run cadenas_de_dumpxml <<'XML'
+<domain type='kvm' id='7'>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source file='/s/a&amp;b.qcow2' index='3'>
+        <seclabel model='dac' relabel='no'/>
+      </source>
+      <backingStore type='file' index='4'>
+        <format type='qcow2'/>
+        <source file='/s/l&apos;base.qcow2'/>
+        <backingStore/>
+      </backingStore>
+      <mirror type='file' file='/s/destino.qcow2' format='qcow2' job='copy'>
+        <format type='qcow2'/>
+        <source file='/s/destino.qcow2'/>
+      </mirror>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <source file='/s/cloudinit.iso' index='1'/>
+      <backingStore/>
+    </disk>
+    <disk type='file' device='disk'>
+      <source file='/s/sin-cadena.qcow2'/>
+      <target dev='vdb' bus='virtio'/>
+    </disk>
+  </devices>
+</domain>
+XML
+    assert_success
+    assert_output "$(printf '%s\t%s\n%s\t' "/s/a&b.qcow2" "/s/l'base.qcow2" "/s/l'base.qcow2")"
 }
 
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {
