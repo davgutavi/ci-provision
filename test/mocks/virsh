@@ -68,10 +68,10 @@
 # estado del dominio al tomarla. Como libvirt, undefine falla si el dominio
 # tiene instantáneas y no se le pasa --snapshots-metadata.
 #
-# Estado guardado (managedsave): para el dominio y deja dominios/NOMBRE/estado_guardado.
-# Como libvirt, undefine se niega sin --managed-save. Con un fichero
-# dominios/NOMBRE/punto_control-NOMBRE (un punto de control), undefine de un
-# dominio apagado falla sin --checkpoints-metadata.
+# Estado guardado (managedsave, solo con el dominio encendido): para el dominio
+# y deja dominios/NOMBRE/estado_guardado. Como libvirt, undefine se niega sin
+# --managed-save. Con un fichero dominios/NOMBRE/punto_control-PUNTO (un punto
+# de control), undefine de un dominio apagado falla sin --checkpoints-metadata.
 #
 # Si existe dominios/NOMBRE/iso_persistente, la ISO de cloud-init sigue también
 # en la definición persistente (lo crea virt-install con MOCK_ISO_PERSISTENTE=1),

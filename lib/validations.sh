@@ -529,7 +529,8 @@ también a '$vm', ninguna de las dos funcionará bien. Elimina antes esa máquin
 de tu silo. Si es una máquina tuya hecha a mano, búscala, elimínala y repite la orden:
   ${orden}--listar
   ${orden}--eliminar MAQUINA [MAQUINA...]
-Si no sale ahí, búscala con: virsh list --all (y elimínala con virsh destroy y virsh undefine).
+Si no sale ahí, búscala con virsh list --all y elimínala con:
+  virsh destroy NOMBRE; $(orden_undefine NOMBRE)
 Si no es tuya o no estás seguro, avisa a tu profesor."
         fi
         error 42 "Algo responde ya en la IP '$ip' (otra máquina de tu red virtual, o creada a mano).

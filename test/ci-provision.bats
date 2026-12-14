@@ -588,6 +588,7 @@ qinfo() {
     assert_failure 71
     assert_output --partial "se conserva"
     assert_output --partial "virsh console ${USUARIO}-gluster-base"
+    assert_output --partial "virsh destroy ${USUARIO}-gluster-base; virsh undefine ${USUARIO}-gluster-base --snapshots-metadata --managed-save --checkpoints-metadata; rm "
     dominio_existe "${USUARIO}-gluster-base"
     [ -e "$SILO/gluster-base.qcow2" ]
     refute_output --partial "Deshaciendo"
@@ -1558,7 +1559,7 @@ PY
     rm -f "$SILO/server1.qcow2"
     run bash "$SCRIPT" server1
     assert_failure 21
-    assert_output --partial "virsh undefine ${USUARIO}-server1"
+    assert_output --partial "virsh destroy ${USUARIO}-server1; virsh undefine ${USUARIO}-server1 --snapshots-metadata --managed-save --checkpoints-metadata"
 }
 
 @test "--limpiar elimina exactamente lo que va a crear y sigue" {
@@ -1822,6 +1823,7 @@ PY
 @test "clúster: si la base no se apaga, error 70 y rollback de la base" {
     MOCK_SHUTDOWN_NUNCA=1 run bash "$SCRIPT" --gluster-cluster
     assert_failure 70
+    assert_output --partial "Si el dominio siguiera ahí: virsh destroy ${USUARIO}-gluster-base; virsh undefine ${USUARIO}-gluster-base --snapshots-metadata --managed-save --checkpoints-metadata"
     assert_output --partial "Deshaciendo"
     ! dominio_existe "${USUARIO}-gluster-base"
     [ ! -e "$SILO/gluster-base.qcow2" ]
@@ -1940,6 +1942,15 @@ PY
     [ "$(llamadas 'undefine demo-server1')" -eq 0 ]
     run bash "$SCRIPT" --prefijo demo --listar
     assert_output --partial "No tienes máquinas"
+}
+
+@test "--examen-glusterfs con un nodo de nombre ocupado por una máquina con los discos fuera del silo: error 21 con la orden completa" {
+    definir_dominio "${USUARIO}-server1" running /var/lib/libvirt/images/server1.qcow2
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 21
+    assert_output --partial "sus discos no están en tu silo"
+    assert_output --partial "virsh destroy ${USUARIO}-server1; virsh undefine ${USUARIO}-server1 --snapshots-metadata --managed-save --checkpoints-metadata"
+    dominio_existe "${USUARIO}-server1"
 }
 
 @test "auditoría 5 y 6: --menu --dry-run no crea nada; la contraseña no va en la línea de órdenes" {
@@ -2074,7 +2085,7 @@ PY
     run bash "$SCRIPT" --dry-run server1 192.168.7.2
     assert_failure 42
     assert_output --partial "La IP '192.168.7.2' la tiene tu máquina 'web'"
-    assert_output --partial "virsh destroy web; virsh undefine web --snapshots-metadata"
+    assert_output --partial "virsh destroy web; virsh undefine web --snapshots-metadata --managed-save --checkpoints-metadata"
     refute_output --partial "--eliminar web"
     # La de otro alumno (sus discos no están en tu silo) no se nombra
     definir_dominio otro-server9 running /home/otro/imagenesMV/server9.qcow2
@@ -2103,6 +2114,7 @@ PY
     run bash "$SCRIPT" --si --examen-glusterfs </dev/null
     assert_failure 42
     assert_output --partial "Algo responde ya en la IP '192.168.7.12', que es la de '${USUARIO}-server3', y no es ninguna de las máquinas"
+    assert_output --partial "virsh destroy NOMBRE; virsh undefine NOMBRE --snapshots-metadata --managed-save --checkpoints-metadata"
     assert_output --partial "avisa a tu profesor"
     [ -z "$(ls "$MOCK_STATE/dominios")" ]
 

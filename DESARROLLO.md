@@ -109,7 +109,8 @@ bash tools/pruebas-servidor.sh todas
 - **B**: SERVER1 de Ubuntu con DHCP y con IP fija y seis discos, con las
   instantáneas internas `--atomic` del boletín (en caliente, en frío,
   `detach-disk` de `vdb` y reversiones); Debian 12 con `--ssh-pass` y `--no-root`;
-  `--glusterfs` desde Noble y desde ubuntu-base; `--listar` y `--eliminar`.
+  `--glusterfs` desde Noble y desde ubuntu-base; `--listar` y `--eliminar`
+  (SERVER1, guardada antes con `virsh managedsave`).
 - **C**: el clúster por defecto, comprobado nodo a nodo; `gluster peer probe`;
   vDisperso montado en `server4` con MySQL en Podman encima (epígrafe 2.9), y
   los nodos rehechos con `--base gluster-base.qcow2 --discos-nodo 7`.
@@ -195,8 +196,8 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   máquinas se deciden antes que los sueltos, así que un disco suelto ilegible
   lo para. `--listar` y los menús no se paran: si libvirt falla, no muestran
   máquinas.
-- Las máquinas se eliminan siempre con `undefine_dominio` (y la orden que se
-  aconseja escribir a mano, con `orden_undefine`): `virsh undefine` con
+- Las máquinas se eliminan siempre con `undefine_dominio`, y todos los
+  mensajes que aconsejan eliminar una a mano dan la orden de `orden_undefine`: `virsh undefine` con
   `--snapshots-metadata --managed-save --checkpoints-metadata`. Sin las dos
   últimas, libvirt se niega a eliminar una máquina con estado guardado
   (`virsh managedsave`) o, apagada, con puntos de control. Si falla, el

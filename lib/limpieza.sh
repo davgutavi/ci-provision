@@ -383,8 +383,9 @@ comprobar_conflictos() {   # [solo-detectar]
             if ! dominio_en_silo "$d"; then
                 local remedio="Elige otro nombre de máquina, u otro --prefijo."
                 if $EXAMEN; then
-                    remedio="Si la hiciste tú a mano y no la necesitas, elimínala tú (virsh destroy y virsh undefine) y repite
-la orden. Si no es tuya o no estás seguro, avisa a tu profesor."
+                    remedio="Si la hiciste tú a mano y no la necesitas, elimínala tú y repite la orden:
+  virsh destroy $d; $(orden_undefine "$d")
+Si no es tuya o no estás seguro, avisa a tu profesor."
                 fi
                 error 21 "Ya existe una máquina llamada '$d', pero sus discos no están en tu silo:
 no la ha creado este script para ti (puede ser de otro usuario del servidor), así que no se toca.
