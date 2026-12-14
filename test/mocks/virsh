@@ -36,10 +36,21 @@
 #   MOCK_SNAPSHOT_FALLA=1    'virsh snapshot-create-as' falla
 #   MOCK_SE_APAGA_AL_ARRANCAR=1  tras 'virsh start', la máquina se apaga
 #   MOCK_DOMBLKLIST_FALLA=1  'virsh domblklist' falla (libvirt no responde)
+#   MOCK_DOMBLKLIST_FALLA_DE=DOMINIO  igual, solo para ese dominio
+#   MOCK_LIST_ALL_FALLA=1    'virsh list --all' falla (libvirt deja de responder después de
+#                            la comprobación inicial, que usa 'virsh list --name')
+#   MOCK_LIST_FANTASMA=DOMINIO  'virsh list' incluye ese dominio hasta que se piden sus
+#                            discos, que falla: otro alumno lo acaba de eliminar
+#   MOCK_DOMINFO_FALLA_DE=DOMINIO  'virsh dominfo' de ese dominio falla aunque exista
 #   MOCK_UNDEFINE_CREA=RUTA  tras el primer 'virsh undefine', otra ejecución crea ese
 #                            fichero (con el texto "ajeno")
 #   MOCK_UNDEFINE_DEFINE="DOMINIO:DISCO"  tras el primer 'virsh undefine', otra
 #                            ejecución define ese dominio, encendido, con ese disco
+#
+# 'dumpxml' da los discos del dominio. Encendido y con el fichero 'cadena'
+# ("DISCO BASE BASE_DE_LA_BASE..." por línea), cada disco de ese fichero lleva
+# su cadena de imágenes, cerrada con un <backingStore/> vacío, como libvirt. Sin
+# él, o apagado, los discos van sin cadena (como libvirt con la máquina apagada).
 #
 # 'domiflist' da una sola interfaz, con una MAC fija para cada nombre de dominio
 # (la misma que pone el ip simulado en la tabla ARP).
@@ -96,10 +107,19 @@ case "$cmd" in
         exit 0 ;;
 
     list)
+        if [[ -n "${MOCK_LIST_ALL_FALLA:-}" && " $* " == *" --all "* ]]; then
+            echo "error: failed to connect to the hypervisor" >&2
+            exit 1
+        fi
         ls "$S/dominios" 2>/dev/null
+        if [[ -n "${MOCK_LIST_FANTASMA:-}" && ! -e "$S/fantasma_eliminado" ]]; then echo "$MOCK_LIST_FANTASMA"; fi
         exit 0 ;;
 
     dominfo)
+        if [[ "${MOCK_DOMINFO_FALLA_DE:-}" == "$1" ]]; then
+            echo "error: Timed out during operation: cannot acquire state change lock" >&2
+            exit 1
+        fi
         if existe_dominio "$1"; then
             echo "Name:           $1"
             echo "State:          $(cat "$(dom_dir "$1")/estado")"
@@ -170,7 +190,35 @@ case "$cmd" in
         if [[ "$(cat "$(dom_dir "$1")/estado")" == "running" && -f "$(dom_dir "$1")/on_reboot_vivo" ]]; then
             r="$(cat "$(dom_dir "$1")/on_reboot_vivo")"
         fi
-        printf "<domain type='kvm'>\n  <name>%s</name>\n  <on_poweroff>destroy</on_poweroff>\n  <on_reboot>%s</on_reboot>\n  <on_crash>destroy</on_crash>\n</domain>\n" "$1" "$r"
+        printf "<domain type='kvm'>\n  <name>%s</name>\n  <on_poweroff>destroy</on_poweroff>\n  <on_reboot>%s</on_reboot>\n  <on_crash>destroy</on_crash>\n" "$1" "$r"
+        # Los discos; encendida, con la cadena del fichero 'cadena', si la tiene
+        printf '  <devices>\n'
+        while IFS= read -r d; do
+            [[ -n "$d" ]] || continue
+            cadena="$d"
+            linea=""
+            if [[ "$(cat "$(dom_dir "$1")/estado")" == "running" && -f "$(dom_dir "$1")/cadena" ]]; then
+                linea="$(awk -v d="$d" '$1 == d { print; exit }' "$(dom_dir "$1")/cadena")"
+                [[ -n "$linea" ]] && cadena="$linea"
+            fi
+            printf "    <disk type='file' device='disk'>\n"
+            cierre=""
+            primero=true
+            for f in $cadena; do
+                if $primero; then
+                    printf "      <source file='%s' index='1'/>\n" "$f"
+                    primero=false
+                else
+                    printf "      <backingStore type='file' index='2'>\n        <format type='qcow2'/>\n        <source file='%s'/>\n" "$f"
+                    cierre+="      </backingStore>\n"
+                fi
+            done
+            [[ -n "$linea" ]] && printf '      <backingStore/>\n'
+            printf '%b' "$cierre"
+            printf "      <target dev='vda' bus='virtio'/>\n    </disk>\n"
+        done < <(cat "$(dom_dir "$1")/discos" 2>/dev/null)
+        printf '  </devices>\n'
+        printf '</domain>\n'
         exit 0 ;;
 
     destroy)
@@ -259,8 +307,9 @@ case "$cmd" in
 
     domblklist)
         vm="$1"
+        if [[ "${MOCK_LIST_FANTASMA:-}" == "$vm" ]]; then touch "$S/fantasma_eliminado"; fi
         existe_dominio "$vm" || { echo "error: failed to get domain '$vm'" >&2; exit 1; }
-        if [[ -n "${MOCK_DOMBLKLIST_FALLA:-}" ]]; then
+        if [[ -n "${MOCK_DOMBLKLIST_FALLA:-}" || "${MOCK_DOMBLKLIST_FALLA_DE:-}" == "$vm" ]]; then
             echo "error: Timed out during operation: cannot acquire state change lock" >&2
             exit 1
         fi

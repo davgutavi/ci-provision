@@ -256,7 +256,9 @@ infraestructura GlusterFS entera:
 
 Nunca borra un disco que esté usando otra máquina (tuya o no), ni una imagen de la
 que dependan otras copias que se conservan, aunque sea a través de otra copia: en
-ese caso lo conserva y te dice por qué.
+ese caso lo conserva y te dice por qué. Si no puede comprobarlo (libvirt no responde,
+o no puede leer un disco del silo que podría ser copia de lo que se elimina), no
+elimina nada y te lo dice (error 38).
 
 ```bash
 ./ci-provision.sh --eliminar-todo
@@ -629,7 +631,7 @@ esos directorios los puedes borrar cuando quieras.
 | **30** | No existe el silo | Crear `$HOME/imagenesMV` y mapearlo en el hipervisor |
 | **31** | No existe la clave pública, o el fichero no contiene una sola clave | `ssh-keygen` |
 | **37** | No se ha podido descargar la imagen base, no coincide con su suma publicada, o la que hay está corrupta | El mensaje indica el `wget` manual, o el `rm` para que el script la vuelva a descargar |
-| **38** | Faltan herramientas (incluido `wget`/`curl` para descargar la imagen, o `whiptail` para `--menu`) o no hay conexión con libvirt | Avisar al profesor |
+| **38** | Faltan herramientas (incluido `wget`/`curl` para descargar la imagen, o `whiptail` para `--menu`), no hay conexión con libvirt, o al comprobar qué se puede eliminar (también con `--limpiar` o `--base`) no se han podido consultar las máquinas o un disco del silo que podría ser copia de lo que se elimina; entonces no se toca nada | Si es libvirt, reinténtalo pasado un momento. Si el mensaje nombra un disco, mira sus permisos con `ls -l` o, si está dañado y no lo necesitas, elimínalo como indica. Si sigue, avisa al profesor |
 | **39** | La imagen indicada con `--base` no existe, no es un `qcow2`, le falta la imagen de la que es copia o es el disco de una máquina; o no está `/home/ssoo-shared/ubuntu-base.qcow2` (con `--imagen ubuntu-base`) | Revisa el nombre; debe estar en el silo. Sin ubuntu-base, usa la imagen por defecto |
 | **40** | No se encuentra tu red virtual, o el nombre dado a `--red` no es válido | Créala con el nombre `TU_USUARIO-red`, o usa `--red` |
 | **41** | IP no válida o fuera de tu red | El mensaje indica las IPs libres de tu red |

@@ -2122,6 +2122,225 @@ PY
     [[ ! -e "$SILO/server1.qcow2" ]]
 }
 
+@test "--eliminar-todo: si libvirt deja de responder a mitad, error 38 y no se borra ningún disco" {
+    run bash "$SCRIPT" server1
+    assert_success
+    MOCK_LIST_ALL_FALLA=1 run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_failure 38
+    assert_output --partial "No se ha tocado nada"
+    assert_output --partial "Error de libvirt: error: failed to connect to the hypervisor"
+    [ -e "$SILO/server1.qcow2" ]
+    dominio_existe "${USUARIO}-server1"
+}
+
+@test "--eliminar-todo: si no se pueden consultar los discos de otra máquina, error 38 y su disco sigue ahí" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    MOCK_DOMBLKLIST_FALLA_DE=SERVIDOR-A-MANO run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_failure 38
+    assert_output --partial "SERVIDOR-A-MANO"
+    [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "--eliminar no borra una imagen base si no puede leer de qué es copia otro disco" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 copia.qcow2 >/dev/null)
+    chmod 000 "$SILO/copia.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    chmod 644 "$SILO/copia.qcow2"
+    assert_failure 38
+    assert_output --partial "copia.qcow2"
+    assert_output --partial "No se ha eliminado nada"
+    [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
+}
+
+@test "un disco que no se puede leer y que se elimina no lo impide" {
+    run bash "$SCRIPT" server1
+    assert_success
+    chmod 000 "$SILO/server1.qcow2"
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    ! dominio_existe "${USUARIO}-server1"
+    [ ! -e "$SILO/server1.qcow2" ]
+}
+
+@test "--eliminar-todo: un disco suelto que no se puede leer para la eliminación (podría ser copia de otro)" {
+    run bash "$SCRIPT" server1
+    assert_success
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    chmod 000 "$SILO/suelto.qcow2"
+    run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    chmod 644 "$SILO/suelto.qcow2"
+    assert_failure 38
+    assert_output --partial "suelto.qcow2"
+    [ -e "$SILO/server1.qcow2" ] && [ -e "$SILO/suelto.qcow2" ]
+    dominio_existe "${USUARIO}-server1"
+}
+
+@test "una máquina que desaparece entre la lista y la consulta de sus discos se salta" {
+    run bash "$SCRIPT" server1
+    assert_success
+    MOCK_LIST_FANTASMA=YA-NO-ESTA run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    ! dominio_existe "${USUARIO}-server1"
+    [ ! -e "$SILO/server1.qcow2" ]
+}
+
+@test "--eliminar-todo: si fallan a la vez los discos y la ficha de otra máquina, error 38 y su disco sigue ahí" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    MOCK_DOMBLKLIST_FALLA_DE=SERVIDOR-A-MANO MOCK_DOMINFO_FALLA_DE=SERVIDOR-A-MANO \
+        run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_failure 38
+    assert_output --partial "Error de libvirt: error: Timed out during operation"
+    [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "al repetir una máquina sin --limpiar, un disco ilegible del silo no cambia el error 21" {
+    run bash "$SCRIPT" server1
+    assert_success
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    chmod 000 "$SILO/suelto.qcow2"
+    run bash "$SCRIPT" server1 </dev/null
+    chmod 644 "$SILO/suelto.qcow2"
+    assert_failure 21
+    refute_output --partial "suelto.qcow2"
+}
+
+@test "un disco ilegible que no tiene que ver no impide eliminar una máquina si no se borra ningún disco" {
+    run bash "$SCRIPT" server1
+    assert_success
+    definir_dominio "${USUARIO}-copia" running "$SILO/server1.qcow2"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    chmod 000 "$SILO/suelto.qcow2"
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    chmod 644 "$SILO/suelto.qcow2"
+    assert_success
+    ! dominio_existe "${USUARIO}-server1"
+    [ -e "$SILO/server1.qcow2" ]
+}
+
+@test "un disco que otra ejecución elimina mientras se lee no impide eliminar" {
+    run bash "$SCRIPT" server1
+    assert_success
+    qemu-img create -f qcow2 "$SILO/otro.qcow2" 1G >/dev/null
+    local real bin="$BATS_TEST_TMPDIR/bin-qemu"
+    real="$(command -v qemu-img)"
+    mkdir -p "$bin"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'for a in "$@"; do if [[ "$a" == */otro.qcow2 ]]; then rm -f "$a"; echo "Could not open $a" >&2; exit 1; fi; done' \
+        "exec \"$real\" \"\$@\"" > "$bin/qemu-img"
+    chmod +x "$bin/qemu-img"
+    PATH="$bin:$PATH" run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    [ ! -e "$SILO/server1.qcow2" ]
+}
+
+@test "el error de un disco dañado da su error y cómo eliminarlo" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 roto.qcow2 >/dev/null)
+    head -c 100 "$SILO/roto.qcow2" > "$SILO/roto.tmp" && mv "$SILO/roto.tmp" "$SILO/roto.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    assert_failure 38
+    assert_output --partial "roto.qcow2' (qemu-img info: qemu-img: Could not open"
+    assert_output --partial "$SCRIPT --eliminar roto"
+    [ -e "$SILO/gluster-base.qcow2" ]
+    run bash "$SCRIPT" --si --eliminar roto </dev/null
+    assert_success
+    [ ! -e "$SILO/roto.qcow2" ] && [ -e "$SILO/gluster-base.qcow2" ]
+}
+
+@test "el disco ilegible de una máquina encendida no impide eliminar: libvirt dice de qué es copia" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    echo "$SILO/amano.qcow2" > "$MOCK_STATE/dominios/SERVIDOR-A-MANO/cadena"
+    chmod 000 "$SILO/amano.qcow2"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    run bash "$SCRIPT" --si --eliminar suelto </dev/null
+    chmod 644 "$SILO/amano.qcow2"
+    assert_success
+    [ ! -e "$SILO/suelto.qcow2" ] && [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "la imagen base de un disco ilegible de una máquina encendida se conserva, por lo que dice libvirt" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 copia.qcow2 >/dev/null)
+    definir_dominio SERVIDOR-A-MANO running "$SILO/copia.qcow2"
+    echo "$SILO/copia.qcow2 $SILO/gluster-base.qcow2 $SILO/noble-server-cloudimg-amd64.img" \
+        > "$MOCK_STATE/dominios/SERVIDOR-A-MANO/cadena"
+    chmod 000 "$SILO/copia.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    chmod 644 "$SILO/copia.qcow2"
+    assert_output --partial "gluster-base.qcow2: es la imagen base de copia.qcow2, que se conserva"
+    refute_output --partial "No se ha podido leer"
+    [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
+}
+
+@test "si libvirt no da la cadena de un disco ilegible (la máquina se apaga mientras se consulta), error 38 y la imagen base sigue ahí" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 copia.qcow2 >/dev/null)
+    definir_dominio SERVIDOR-A-MANO running "$SILO/copia.qcow2"
+    chmod 000 "$SILO/copia.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    chmod 644 "$SILO/copia.qcow2"
+    assert_failure 38
+    assert_output --partial "No se ha podido leer el disco '$SILO/copia.qcow2'"
+    [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
+}
+
+@test "si todos los discos se pueden leer, no se consulta la cadena a libvirt" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    : > "$MOCK_STATE/log"
+    run bash "$SCRIPT" --si --eliminar suelto </dev/null
+    assert_success
+    [ ! -e "$SILO/suelto.qcow2" ]
+    run grep -c '^virsh dumpxml' "$MOCK_STATE/log"
+    assert_output "0"
+}
+
+@test "la cadena de un dumpxml: solo los discos, cerrada por libvirt, sin la copia de bloque y con las rutas en claro" {
+    # shellcheck source=/dev/null
+    source <(sed -n '/^cadenas_de_dumpxml() {/,/^}/p' "$REPO_DIR/lib/limpieza.sh")
+    run cadenas_de_dumpxml <<'XML'
+<domain type='kvm' id='7'>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2'/>
+      <source file='/s/a&amp;b.qcow2' index='3'>
+        <seclabel model='dac' relabel='no'/>
+      </source>
+      <backingStore type='file' index='4'>
+        <format type='qcow2'/>
+        <source file='/s/l&apos;base.qcow2'/>
+        <backingStore/>
+      </backingStore>
+      <mirror type='file' file='/s/destino.qcow2' format='qcow2' job='copy'>
+        <format type='qcow2'/>
+        <source file='/s/destino.qcow2'/>
+      </mirror>
+      <target dev='vda' bus='virtio'/>
+    </disk>
+    <disk type='file' device='cdrom'>
+      <source file='/s/cloudinit.iso' index='1'/>
+      <backingStore/>
+    </disk>
+    <disk type='file' device='disk'>
+      <source file='/s/sin-cadena.qcow2'/>
+      <target dev='vdb' bus='virtio'/>
+    </disk>
+  </devices>
+</domain>
+XML
+    assert_success
+    assert_output "$(printf '%s\t%s\n%s\t' "/s/a&b.qcow2" "/s/l'base.qcow2" "/s/l'base.qcow2")"
+}
+
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {
     run bash "$SCRIPT" server1
     assert_success

@@ -1035,22 +1035,49 @@ otro script), repite el comando añadiendo --si."
 # Dominios "vecinos": TODOS los del servidor que no son objetivo de esta
 # ejecución. Cualquiera de ellos podría estar usando un fichero de este silo
 # (una máquina hecha a mano con otro nombre, otro prefijo, otro usuario...).
-# De cada uno se anotan sus discos, para saber quién usa cada fichero.
+# De cada uno se anotan sus discos, para saber quién usa cada fichero. Si
+# libvirt no contesta, se para con el error 38: sin el mapa, cualquier disco
+# parecería libre.
 declare -A DISCO_USADO_POR=()   # fichero → dominio vecino que lo usa
 cargar_dominios_vecinos() {
     local lista d f salida
     DISCO_USADO_POR=()
-    lista="$(virsh list --all --name 2>/dev/null || true)"
+    if ! lista="$(virsh list --all --name 2>/dev/null)"; then
+        error_libvirt "qué máquinas hay en el servidor" "Sin eso no se sabe qué discos están en uso." \
+            virsh list --all --name
+    fi
     while IFS= read -r d; do
         if [[ -z "$d" ]]; then continue; fi
         if en_lista "$d" ${OBJ_DOMINIOS[@]+"${OBJ_DOMINIOS[@]}"}; then continue; fi
-        salida="$(virsh domblklist "$d" --inactive 2>/dev/null || true)"
+        if ! salida="$(virsh domblklist "$d" --inactive 2>/dev/null)"; then
+            # Puede que la haya eliminado alguien entre las dos consultas: solo
+            # se salta si ya no está en la lista (un fallo de libvirt no vale)
+            if ! lista="$(virsh list --all --name 2>/dev/null)"; then
+                error_libvirt "qué máquinas hay en el servidor" "Sin eso no se sabe qué discos están en uso." \
+                    virsh list --all --name
+            fi
+            if ! grep -qxF -- "$d" <<< "$lista"; then continue; fi
+            error_libvirt "qué discos usa la máquina '$d'" "Sin eso no se sabe si usa alguno de tus discos." \
+                virsh domblklist "$d" --inactive
+        fi
         while IFS= read -r f; do
             if [[ -n "$f" && -z "${DISCO_USADO_POR[$f]:-}" ]]; then
                 DISCO_USADO_POR[$f]="$d"
             fi
         done < <(awk 'NR > 2 && $2 ~ /^\// { print $2 }' <<< "$salida")
     done <<< "$lista"
+}
+
+# Error 38 cuando una consulta a libvirt falla: con el error que da libvirt,
+# para poder diagnosticarlo
+error_libvirt() {   # QUE_SE_CONSULTA POR_QUE ORDEN...
+    local que="$1" porque="$2" err
+    shift 2
+    err="$("$@" 2>&1 >/dev/null)" || true
+    error 38 "No se ha podido consultar a libvirt $que.
+$porque No se ha tocado nada.${err:+
+Error de libvirt: ${err%%$'\n'*}}
+Vuelve a intentarlo dentro de un momento; si sigue fallando, avisa a tu profesor."
 }
 
 # ¿Usa este fichero como disco alguna máquina vecina? Devuelve su nombre.
@@ -1084,23 +1111,91 @@ dominio_en_silo() {   # DOMINIO
 # por fichero), y todo lo demás se calcula sobre ese mapa.
 ########################################
 declare -A RESPALDO=()     # fichero del silo → ruta de su imagen base
+declare -A ILEGIBLE=()     # fichero del silo que qemu-img no ha podido leer → su error
 RESPALDOS_CARGADOS=false
 
 cargar_respaldos() {
     if $RESPALDOS_CARGADOS; then return 0; fi
-    local f
+    local f b
+    RESPALDO=()
+    ILEGIBLE=()
     for f in "$SILO_DIR"/*.qcow2 "$SILO_DIR"/*.img; do
         [[ -f "$f" ]] || continue
-        RESPALDO[$f]="$(leer_respaldo "$f")"
+        if b="$(leer_respaldo "$f")"; then
+            RESPALDO[$f]="$b"
+        elif [[ -f "$f" ]]; then
+            # (si ya no existe, lo ha eliminado otra ejecución: no cuenta)
+            RESPALDO[$f]=""
+            b="$(qemu-img info -U "$f" 2>&1 >/dev/null)" || true
+            ILEGIBLE[$f]="${b%%$'\n'*}"
+        fi
     done
+    if (( ${#ILEGIBLE[@]} > 0 )); then
+        respaldos_desde_libvirt
+    fi
     RESPALDOS_CARGADOS=true
 }
 
+# Mientras una máquina está encendida, libvirt se queda con sus discos (y con
+# los permisos que tuvieran: si eran 0600, el alumno ya no puede leerlos). Pero
+# libvirt sabe de qué es copia cada uno: en 'virsh dumpxml' de una máquina
+# encendida, cada disco lleva su cadena (<source file> y, dentro de cada
+# <backingStore>, la imagen de la que es copia). Con eso se completan los
+# ilegibles. Si algo falla, se quedan como ilegibles (y filtrar_borrables para).
+respaldos_desde_libvirt() {
+    local lista d xml f b
+    lista="$(virsh list --name 2>/dev/null)" || return 0
+    while IFS= read -r d; do
+        [[ -n "$d" ]] || continue
+        xml="$(virsh dumpxml "$d" 2>/dev/null)" || continue
+        while IFS=$'\t' read -r f b; do
+            if [[ -n "$f" && -n "${ILEGIBLE[$f]+x}" ]]; then
+                RESPALDO[$f]="$b"
+                unset 'ILEGIBLE[$f]'
+            fi
+        done < <(cadenas_de_dumpxml <<< "$xml")
+    done <<< "$lista"
+}
+
+# De un 'virsh dumpxml', "FICHERO<TAB>IMAGEN_BASE" por cada fichero de la cadena
+# de cada disco. Que el último de la cadena no es copia de nada solo se sabe si
+# libvirt la cierra con un <backingStore/> vacío: sin él (una máquina apagada,
+# o que se apaga mientras se consulta, no da la cadena), el último no sale y
+# sigue sin saberse de qué es copia. Lo que hay dentro de <mirror> (una copia
+# de bloque en curso) no es de la cadena. Las rutas vienen escritas en XML
+# (&amp; por &, &apos; por ', etc.).
+cadenas_de_dumpxml() {
+    awk '
+        function texto(s) {
+            gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s)
+            gsub(/&quot;/, "\"", s); gsub(/&apos;/, "\047", s)
+            gsub(/&amp;/, "\\&", s)
+            return s
+        }
+        /<disk / { en = ($0 ~ /device=.disk./); n = 0; cerrada = 0; espejo = 0; next }
+        /<\/disk>/ {
+            for (i = 1; i < n; i++) printf "%s\t%s\n", c[i], c[i + 1]
+            if (n > 0 && cerrada) printf "%s\t\n", c[n]
+            en = 0; n = 0; next
+        }
+        !en { next }
+        /<mirror[ >]/ { if ($0 !~ /\/>[[:space:]]*$/) espejo = 1; next }
+        /<\/mirror>/ { espejo = 0; next }
+        espejo { next }
+        /<backingStore\/>/ { cerrada = 1; next }
+        match($0, /<source file=.[^"\047]*/) {
+            c[++n] = texto(substr($0, RSTART + 14, RLENGTH - 14))
+        }
+    '
+}
+
 # Imagen base de un fichero (ruta completa), o nada. Las rutas relativas son
-# relativas al directorio del propio fichero, como las interpreta qemu.
+# relativas al directorio del propio fichero, como las interpreta qemu. Falla
+# si qemu-img no puede leer el fichero: entonces no se sabe de qué es copia.
 leer_respaldo() {   # FICHERO
-    local b
-    b="$(qemu-img info -U --output=json "$1" 2>/dev/null | jq -r '."backing-filename" // empty' 2>/dev/null || true)"
+    local info b
+    info="$(qemu-img info -U --output=json "$1" 2>/dev/null)" || return 1
+    b="$(jq -r '."backing-filename" // empty' <<< "$info" 2>/dev/null)" || return 1
     if [[ -z "$b" ]]; then return 0; fi
     if [[ "$b" != /* ]]; then
         b="$(dirname "$1")/$b"
@@ -1124,6 +1219,10 @@ copias_directas() {   # FICHERO
 #     través de otra (si una copia se queda, se queda toda su cadena).
 # Deja el resultado en BORRABLES y en CONSERVADOS ("nombre: motivo").
 # Antes hay que llamar a cargar_dominios_vecinos.
+# Si se va a borrar algo y se conserva un fichero cuya imagen base no se ha
+# podido leer (podría ser copia de lo que se borra), para con el error 38.
+# Quien solo quiere saber qué se conservaría, sin borrar, la llama con
+# SOLO_CONSULTA=true delante.
 BORRABLES=()
 CONSERVADOS=()
 filtrar_borrables() {   # FICHERO...
@@ -1159,9 +1258,36 @@ filtrar_borrables() {   # FICHERO...
         done
     done
 
+    # Un fichero que se conserva y cuya imagen base no se ha podido leer podría
+    # ser copia de alguno de los que se van a eliminar
+    if ! ${SOLO_CONSULTA:-false} && (( ${#cand[@]} > 0 && ${#ILEGIBLE[@]} > 0 )); then
+        for f in "${!ILEGIBLE[@]}"; do
+            if [[ -z "${cand[$f]:-}" ]]; then
+                error 38 "No se ha podido leer el disco '$f' (qemu-img info${ILEGIBLE[$f]:+: ${ILEGIBLE[$f]}}).
+Sin eso no se sabe de qué imagen es copia, y podría serlo de alguna de las que
+se iban a eliminar. No se ha eliminado nada.
+Mira sus permisos con: ls -l $f
+$(remedio_ilegible "$f")"
+            fi
+        done
+    fi
+
     for f in "$@"; do
         if [[ -n "${cand[$f]:-}" ]]; then BORRABLES+=( "$f" ); fi
     done
+}
+
+# Cómo salir de un disco ilegible: si está dañado y es del alumno, eliminarlo
+remedio_ilegible() {   # FICHERO
+    local nombre
+    nombre="$(basename "$1" .qcow2)"
+    if [[ "$1" == *.qcow2 && "$(basename "$1")" == "${PREFIJO_FICHERO}"* && "$nombre" != *-vd? ]]; then
+        printf '%s' "Si está dañado y no lo necesitas, elimínalo primero con:
+  $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--eliminar ${nombre#"$PREFIJO_FICHERO"}
+Si no sabes arreglarlo, avisa a tu profesor."
+    else
+        printf '%s' "Si no sabes arreglarlo, avisa a tu profesor."
+    fi
 }
 
 ########################################
@@ -1221,7 +1347,8 @@ $remedio"
     if (( ${#ficheros[@]} > 0 )); then
         local msg x
         cargar_dominios_vecinos
-        filtrar_borrables "${ficheros[@]}"
+        # Sin --limpiar no se va a borrar nada: solo se mira qué se conserva
+        SOLO_CONSULTA="$(if $LIMPIAR; then echo false; else echo true; fi)" filtrar_borrables "${ficheros[@]}"
         if (( ${#CONSERVADOS[@]} > 0 )); then
             msg="Algunos de los discos que este script tendría que crear ya existen y no se pueden eliminar:"
             for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
@@ -2597,7 +2724,7 @@ respaldo_de() {   # FICHERO
     if $RESPALDOS_CARGADOS; then
         b="${RESPALDO[$1]:-}"
     else
-        b="$(leer_respaldo "$1")"
+        b="$(leer_respaldo "$1")" || b=""
     fi
     if [[ -n "$b" ]]; then
         basename "$b"
@@ -3205,7 +3332,6 @@ asistente_listar() {
 
     # El mapa de respaldos se vuelve a leer cada vez: lo que se haya creado o
     # eliminado desde el menú (en otro proceso) no estaría en el de antes
-    RESPALDO=()
     RESPALDOS_CARGADOS=false
     cargar_respaldos
 
@@ -3386,7 +3512,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.4"
+VERSION="3.1.5"
 
 ########################################
 # Configuración general
