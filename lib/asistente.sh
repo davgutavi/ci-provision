@@ -260,7 +260,6 @@ asistente_listar() {
 
     # El mapa de respaldos se vuelve a leer cada vez: lo que se haya creado o
     # eliminado desde el menú (en otro proceso) no estaría en el de antes
-    RESPALDO=()
     RESPALDOS_CARGADOS=false
     cargar_respaldos
 

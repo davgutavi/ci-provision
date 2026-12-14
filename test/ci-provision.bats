@@ -2127,7 +2127,8 @@ PY
     assert_success
     MOCK_LIST_ALL_FALLA=1 run bash "$SCRIPT" --si --eliminar-todo </dev/null
     assert_failure 38
-    assert_output --partial "No se ha eliminado nada"
+    assert_output --partial "No se ha tocado nada"
+    assert_output --partial "Error de libvirt: error: failed to connect to the hypervisor"
     [ -e "$SILO/server1.qcow2" ]
     dominio_existe "${USUARIO}-server1"
 }
@@ -2184,6 +2185,71 @@ PY
     assert_success
     ! dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ]
+}
+
+@test "--eliminar-todo: si fallan a la vez los discos y la ficha de otra máquina, error 38 y su disco sigue ahí" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio SERVIDOR-A-MANO running "$SILO/amano.qcow2"
+    MOCK_DOMBLKLIST_FALLA_DE=SERVIDOR-A-MANO MOCK_DOMINFO_FALLA_DE=SERVIDOR-A-MANO \
+        run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_failure 38
+    assert_output --partial "Error de libvirt: error: Timed out during operation"
+    [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "al repetir una máquina sin --limpiar, un disco ilegible del silo no cambia el error 21" {
+    run bash "$SCRIPT" server1
+    assert_success
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    chmod 000 "$SILO/suelto.qcow2"
+    run bash "$SCRIPT" server1 </dev/null
+    chmod 644 "$SILO/suelto.qcow2"
+    assert_failure 21
+    refute_output --partial "suelto.qcow2"
+}
+
+@test "un disco ilegible que no tiene que ver no impide eliminar una máquina si no se borra ningún disco" {
+    run bash "$SCRIPT" server1
+    assert_success
+    definir_dominio "${USUARIO}-copia" running "$SILO/server1.qcow2"
+    qemu-img create -f qcow2 "$SILO/suelto.qcow2" 1G >/dev/null
+    chmod 000 "$SILO/suelto.qcow2"
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    chmod 644 "$SILO/suelto.qcow2"
+    assert_success
+    ! dominio_existe "${USUARIO}-server1"
+    [ -e "$SILO/server1.qcow2" ]
+}
+
+@test "un disco que otra ejecución elimina mientras se lee no impide eliminar" {
+    run bash "$SCRIPT" server1
+    assert_success
+    qemu-img create -f qcow2 "$SILO/otro.qcow2" 1G >/dev/null
+    local real bin="$BATS_TEST_TMPDIR/bin-qemu"
+    real="$(command -v qemu-img)"
+    mkdir -p "$bin"
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'for a in "$@"; do if [[ "$a" == */otro.qcow2 ]]; then rm -f "$a"; echo "Could not open $a" >&2; exit 1; fi; done' \
+        "exec \"$real\" \"\$@\"" > "$bin/qemu-img"
+    chmod +x "$bin/qemu-img"
+    PATH="$bin:$PATH" run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    [ ! -e "$SILO/server1.qcow2" ]
+}
+
+@test "el error de un disco dañado da su error y cómo eliminarlo" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    (cd "$SILO" && qemu-img create -f qcow2 -b gluster-base.qcow2 -F qcow2 roto.qcow2 >/dev/null)
+    head -c 100 "$SILO/roto.qcow2" > "$SILO/roto.tmp" && mv "$SILO/roto.tmp" "$SILO/roto.qcow2"
+    run bash "$SCRIPT" --si --eliminar gluster-base </dev/null
+    assert_failure 38
+    assert_output --partial "roto.qcow2' (qemu-img info: qemu-img: Could not open"
+    assert_output --partial "$SCRIPT --eliminar roto"
+    [ -e "$SILO/gluster-base.qcow2" ]
+    run bash "$SCRIPT" --si --eliminar roto </dev/null
+    assert_success
+    [ ! -e "$SILO/roto.qcow2" ] && [ -e "$SILO/gluster-base.qcow2" ]
 }
 
 @test "auditoría 12: --base no admite el disco de una máquina apagada" {

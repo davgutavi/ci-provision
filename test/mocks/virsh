@@ -39,8 +39,9 @@
 #   MOCK_DOMBLKLIST_FALLA_DE=DOMINIO  igual, solo para ese dominio
 #   MOCK_LIST_ALL_FALLA=1    'virsh list --all' falla (libvirt deja de responder después de
 #                            la comprobación inicial, que usa 'virsh list --name')
-#   MOCK_LIST_FANTASMA=DOMINIO  'virsh list' incluye ese dominio, que ya no existe (otro
-#                            alumno lo acaba de eliminar)
+#   MOCK_LIST_FANTASMA=DOMINIO  'virsh list' incluye ese dominio hasta que se piden sus
+#                            discos, que falla: otro alumno lo acaba de eliminar
+#   MOCK_DOMINFO_FALLA_DE=DOMINIO  'virsh dominfo' de ese dominio falla aunque exista
 #   MOCK_UNDEFINE_CREA=RUTA  tras el primer 'virsh undefine', otra ejecución crea ese
 #                            fichero (con el texto "ajeno")
 #   MOCK_UNDEFINE_DEFINE="DOMINIO:DISCO"  tras el primer 'virsh undefine', otra
@@ -106,10 +107,14 @@ case "$cmd" in
             exit 1
         fi
         ls "$S/dominios" 2>/dev/null
-        if [[ -n "${MOCK_LIST_FANTASMA:-}" ]]; then echo "$MOCK_LIST_FANTASMA"; fi
+        if [[ -n "${MOCK_LIST_FANTASMA:-}" && ! -e "$S/fantasma_eliminado" ]]; then echo "$MOCK_LIST_FANTASMA"; fi
         exit 0 ;;
 
     dominfo)
+        if [[ "${MOCK_DOMINFO_FALLA_DE:-}" == "$1" ]]; then
+            echo "error: Timed out during operation: cannot acquire state change lock" >&2
+            exit 1
+        fi
         if existe_dominio "$1"; then
             echo "Name:           $1"
             echo "State:          $(cat "$(dom_dir "$1")/estado")"
@@ -269,6 +274,7 @@ case "$cmd" in
 
     domblklist)
         vm="$1"
+        if [[ "${MOCK_LIST_FANTASMA:-}" == "$vm" ]]; then touch "$S/fantasma_eliminado"; fi
         existe_dominio "$vm" || { echo "error: failed to get domain '$vm'" >&2; exit 1; }
         if [[ -n "${MOCK_DOMBLKLIST_FALLA:-}" || "${MOCK_DOMBLKLIST_FALLA_DE:-}" == "$vm" ]]; then
             echo "error: Timed out during operation: cannot acquire state change lock" >&2
