@@ -68,6 +68,11 @@
 # estado del dominio al tomarla. Como libvirt, undefine falla si el dominio
 # tiene instantáneas y no se le pasa --snapshots-metadata.
 #
+# Estado guardado (managedsave): para el dominio y deja dominios/NOMBRE/estado_guardado.
+# Como libvirt, undefine se niega sin --managed-save. Con un fichero
+# dominios/NOMBRE/punto_control-NOMBRE (un punto de control), undefine de un
+# dominio apagado falla sin --checkpoints-metadata.
+#
 # Si existe dominios/NOMBRE/iso_persistente, la ISO de cloud-init sigue también
 # en la definición persistente (lo crea virt-install con MOCK_ISO_PERSISTENTE=1),
 # y entonces 'change-media --config' sí tiene algo que expulsar.
@@ -240,6 +245,17 @@ case "$cmd" in
         echo "Domain '$1' destroyed"
         exit 0 ;;
 
+    managedsave)
+        existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+        if [[ "$(cat "$(dom_dir "$1")/estado")" != "running" ]]; then
+            echo "error: Requested operation is not valid: domain is not running" >&2
+            exit 1
+        fi
+        echo "shut off" > "$(dom_dir "$1")/estado"
+        touch "$(dom_dir "$1")/estado_guardado"
+        printf '\nDomain '"'"'%s'"'"' state saved by libvirt\n' "$1"
+        exit 0 ;;
+
     undefine)
         existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
         if [[ -n "${MOCK_UNDEFINE_SENAL:-}" && ! -e "$S/undefine_senal_enviada" ]]; then
@@ -254,6 +270,15 @@ case "$cmd" in
         fi
         if [[ " $* " != *" --snapshots-metadata "* ]] && compgen -G "$(dom_dir "$1")/instantanea-*" >/dev/null; then
             echo "error: Requested operation is not valid: cannot delete inactive domain with snapshots" >&2
+            exit 1
+        fi
+        if [[ " $* " != *" --managed-save "* && -e "$(dom_dir "$1")/estado_guardado" ]]; then
+            echo "error: Requested operation is not valid: Refusing to undefine while domain managed save image exists" >&2
+            exit 1
+        fi
+        if [[ " $* " != *" --checkpoints-metadata "* && "$(cat "$(dom_dir "$1")/estado")" != "running" ]] &&
+           compgen -G "$(dom_dir "$1")/punto_control-*" >/dev/null; then
+            echo "error: Requested operation is not valid: cannot delete inactive domain with $(compgen -G "$(dom_dir "$1")/punto_control-*" | wc -l | tr -d ' ') checkpoints" >&2
             exit 1
         fi
         rm -rf "$(dom_dir "$1")"

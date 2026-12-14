@@ -131,6 +131,18 @@ Error de libvirt: ${err%%$'\n'*}}
 Vuelve a intentarlo dentro de un momento; si sigue fallando, avisa a tu profesor."
 }
 
+# Elimina la definición de una máquina con todo lo que libvirt guarda de ella:
+# sus instantáneas, su estado guardado (virsh managedsave) y sus puntos de
+# control. Sin las dos últimas opciones, libvirt se niega a eliminarla.
+undefine_dominio() {   # DOMINIO
+    virsh undefine "$1" --snapshots-metadata --managed-save --checkpoints-metadata
+}
+
+# La misma orden, para escribirla en un mensaje
+orden_undefine() {   # DOMINIO
+    echo "virsh undefine $1 --snapshots-metadata --managed-save --checkpoints-metadata"
+}
+
 # ¿Usa este fichero como disco alguna máquina vecina? Devuelve su nombre.
 dominio_que_usa_disco() {   # FICHERO
     local d="${DISCO_USADO_POR[$1]:-}"
@@ -425,7 +437,7 @@ $remedio"
         msg+=$'\n\n'"El script siempre crea máquinas y discos nuevos. Tienes estas opciones:"
         msg+=$'\n'"  a) Eliminarlos tú:"
         for d in ${dominios[@]+"${dominios[@]}"}; do
-            msg+=$'\n'"       virsh destroy $d; virsh undefine $d --snapshots-metadata"
+            msg+=$'\n'"       virsh destroy $d; $(orden_undefine "$d")"
         done
         if (( ${#dominios[@]} > 0 )); then
             msg+=$'\n'"       (si la máquina ya está apagada, 'virsh destroy' dará un error; es normal)"
@@ -473,9 +485,9 @@ $remedio"
 
     for d in ${dominios[@]+"${dominios[@]}"}; do
         virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! virsh undefine "$d" --snapshots-metadata >/dev/null 2>&1; then
+        if ! undefine_dominio "$d" >/dev/null; then
             error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
-  virsh destroy $d; virsh undefine $d --snapshots-metadata"
+  virsh destroy $d; $(orden_undefine "$d")"
         fi
         echo "  ✔ dominio $d eliminado"
     done

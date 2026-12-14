@@ -115,18 +115,18 @@ La máquina se conserva para que puedas examinarla:
   $acceso
   y dentro: cloud-init status --long
 Cuando termines, ${repetir}, o elimínala tú:
-  virsh destroy $vm; virsh undefine $vm --snapshots-metadata; rm $disco"
+  virsh destroy $vm; $(orden_undefine "$vm"); rm $disco"
     fi
 
     echo "→ Apagando '$vm'…"
     if ! apagar_maquina "$vm"; then
         error 70 "La máquina '$vm' no se ha apagado en ${SHUTDOWN_TIMEOUT}s.
 Se deshace lo creado en esta ejecución. Comprueba la carga del servidor (virsh list --all, uptime)
-y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; virsh undefine $vm --snapshots-metadata"
+y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_undefine "$vm")"
     fi
 
     # El dominio sobra: el disco se queda como respaldo de las copias
-    virsh undefine "$vm" --snapshots-metadata >/dev/null
+    undefine_dominio "$vm" >/dev/null
     quitar_dominio_creado "$vm"
     # A partir de aquí la base ya vale: si falla lo siguiente, se conserva
     quitar_disco_creado "$disco"

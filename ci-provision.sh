@@ -434,7 +434,7 @@ orden_eliminar() {   # DOMINIO
     elif [[ "$1" == ?*-?* ]]; then
         echo "$0 --prefijo ${1%%-*} --eliminar ${1#*-}"
     else
-        echo "virsh destroy $1; virsh undefine $1 --snapshots-metadata"
+        echo "virsh destroy $1; $(orden_undefine "$1")"
     fi
 }
 
@@ -1109,6 +1109,18 @@ Error de libvirt: ${err%%$'\n'*}}
 Vuelve a intentarlo dentro de un momento; si sigue fallando, avisa a tu profesor."
 }
 
+# Elimina la definición de una máquina con todo lo que libvirt guarda de ella:
+# sus instantáneas, su estado guardado (virsh managedsave) y sus puntos de
+# control. Sin las dos últimas opciones, libvirt se niega a eliminarla.
+undefine_dominio() {   # DOMINIO
+    virsh undefine "$1" --snapshots-metadata --managed-save --checkpoints-metadata
+}
+
+# La misma orden, para escribirla en un mensaje
+orden_undefine() {   # DOMINIO
+    echo "virsh undefine $1 --snapshots-metadata --managed-save --checkpoints-metadata"
+}
+
 # ¿Usa este fichero como disco alguna máquina vecina? Devuelve su nombre.
 dominio_que_usa_disco() {   # FICHERO
     local d="${DISCO_USADO_POR[$1]:-}"
@@ -1403,7 +1415,7 @@ $remedio"
         msg+=$'\n\n'"El script siempre crea máquinas y discos nuevos. Tienes estas opciones:"
         msg+=$'\n'"  a) Eliminarlos tú:"
         for d in ${dominios[@]+"${dominios[@]}"}; do
-            msg+=$'\n'"       virsh destroy $d; virsh undefine $d --snapshots-metadata"
+            msg+=$'\n'"       virsh destroy $d; $(orden_undefine "$d")"
         done
         if (( ${#dominios[@]} > 0 )); then
             msg+=$'\n'"       (si la máquina ya está apagada, 'virsh destroy' dará un error; es normal)"
@@ -1451,9 +1463,9 @@ $remedio"
 
     for d in ${dominios[@]+"${dominios[@]}"}; do
         virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! virsh undefine "$d" --snapshots-metadata >/dev/null 2>&1; then
+        if ! undefine_dominio "$d" >/dev/null; then
             error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
-  virsh destroy $d; virsh undefine $d --snapshots-metadata"
+  virsh destroy $d; $(orden_undefine "$d")"
         fi
         echo "  ✔ dominio $d eliminado"
     done
@@ -2375,18 +2387,18 @@ La máquina se conserva para que puedas examinarla:
   $acceso
   y dentro: cloud-init status --long
 Cuando termines, ${repetir}, o elimínala tú:
-  virsh destroy $vm; virsh undefine $vm --snapshots-metadata; rm $disco"
+  virsh destroy $vm; $(orden_undefine "$vm"); rm $disco"
     fi
 
     echo "→ Apagando '$vm'…"
     if ! apagar_maquina "$vm"; then
         error 70 "La máquina '$vm' no se ha apagado en ${SHUTDOWN_TIMEOUT}s.
 Se deshace lo creado en esta ejecución. Comprueba la carga del servidor (virsh list --all, uptime)
-y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; virsh undefine $vm --snapshots-metadata"
+y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_undefine "$vm")"
     fi
 
     # El dominio sobra: el disco se queda como respaldo de las copias
-    virsh undefine "$vm" --snapshots-metadata >/dev/null
+    undefine_dominio "$vm" >/dev/null
     quitar_dominio_creado "$vm"
     # A partir de aquí la base ya vale: si falla lo siguiente, se conserva
     quitar_disco_creado "$disco"
@@ -2973,9 +2985,9 @@ ejecutar_eliminacion() {
     local d f x
     for d in ${ELIM_DOMINIOS[@]+"${ELIM_DOMINIOS[@]}"}; do
         virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! virsh undefine "$d" --snapshots-metadata >/dev/null 2>&1; then
+        if ! undefine_dominio "$d" >/dev/null; then
             error 22 "No se ha podido eliminar la máquina '$d'. Inténtalo a mano:
-  virsh destroy $d; virsh undefine $d --snapshots-metadata"
+  virsh destroy $d; $(orden_undefine "$d")"
         fi
         echo "  ✔ máquina $d eliminada"
     done
@@ -3767,10 +3779,12 @@ revertir_cambios() {
         elif (( rc != 0 )); then
             continue
         fi
-        if virsh undefine "$dominio" --snapshots-metadata >/dev/null 2>&1; then
+        # Sin $(…): la orden la lanza el propio script, que es quien tiene
+        # las señales atrapadas mientras deshace
+        if undefine_dominio "$dominio" >/dev/null; then
             echo "  - dominio '$dominio' eliminado" >&2
         else
-            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: virsh undefine $dominio --snapshots-metadata" >&2
+            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: $(orden_undefine "$dominio")" >&2
         fi
     done
 

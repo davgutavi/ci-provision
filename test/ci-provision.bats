@@ -1370,7 +1370,66 @@ PY
     MOCK_UNDEFINE_FALLA=1 run bash "$SCRIPT" --si --limpiar server1 </dev/null
     assert_failure 21
     assert_output --partial "No se ha podido eliminar el dominio"
-    assert_output --partial "virsh undefine ${USUARIO}-server1 --snapshots-metadata"
+    assert_output --partial "error: Requested operation is not valid: cannot delete inactive domain"
+    assert_output --partial "virsh undefine ${USUARIO}-server1 --snapshots-metadata --managed-save --checkpoints-metadata"
+}
+
+@test "si al deshacer no se consigue eliminar la máquina, se dice por qué y la orden completa" {
+    MOCK_VIRT_INSTALL_FALLA_TARDE=1 MOCK_UNDEFINE_FALLA=1 run bash "$SCRIPT" server1 </dev/null
+    assert_failure
+    assert_output --partial "error: Requested operation is not valid: cannot delete inactive domain"
+    assert_output --partial "dominio '${USUARIO}-server1': no se ha podido eliminar. Hazlo tú:"
+    assert_output --partial "Hazlo tú: virsh undefine ${USUARIO}-server1 --snapshots-metadata --managed-save --checkpoints-metadata"
+}
+
+@test "--eliminar elimina una máquina con estado guardado (virsh managedsave) y sus discos" {
+    run bash "$SCRIPT" --extra-disks server1
+    assert_success
+    run virsh managedsave "${USUARIO}-server1"
+    assert_success
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    assert_output --partial "máquina ${USUARIO}-server1 eliminada"
+    [ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]
+    [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/server1-vdb.qcow2" ]
+}
+
+@test "--eliminar-todo y --limpiar eliminan una máquina con estado guardado" {
+    run bash "$SCRIPT" server1
+    assert_success
+    run virsh managedsave "${USUARIO}-server1"
+    assert_success
+    run bash "$SCRIPT" --si --limpiar server1 </dev/null
+    assert_success
+    assert_output --partial "dominio ${USUARIO}-server1 eliminado"
+    [ ! -e "$MOCK_STATE/dominios/${USUARIO}-server1/estado_guardado" ]
+    run virsh managedsave "${USUARIO}-server1"
+    assert_success
+    run bash "$SCRIPT" --si --eliminar-todo </dev/null
+    assert_success
+    [ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]
+    [ ! -e "$SILO/server1.qcow2" ]
+}
+
+@test "--eliminar elimina una máquina apagada con puntos de control" {
+    run bash "$SCRIPT" server1
+    assert_success
+    run virsh destroy "${USUARIO}-server1"
+    assert_success
+    touch "$MOCK_STATE/dominios/${USUARIO}-server1/punto_control-c1"
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    [ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]
+}
+
+@test "si --eliminar no consigue eliminar la máquina: error 22 con el error de virsh y la orden completa" {
+    run bash "$SCRIPT" server1
+    assert_success
+    MOCK_UNDEFINE_FALLA=1 run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_failure 22
+    assert_output --partial "No se ha podido eliminar la máquina '${USUARIO}-server1'. Inténtalo a mano:"
+    assert_output --partial "cannot delete inactive domain with ${USUARIO}-server1 snapshots"
+    assert_output --partial "virsh undefine ${USUARIO}-server1 --snapshots-metadata --managed-save --checkpoints-metadata"
 }
 
 @test "si no se consigue expulsar el medio de cloud-init, se avisa y se termina bien" {

@@ -431,7 +431,7 @@ orden_eliminar() {   # DOMINIO
     elif [[ "$1" == ?*-?* ]]; then
         echo "$0 --prefijo ${1%%-*} --eliminar ${1#*-}"
     else
-        echo "virsh destroy $1; virsh undefine $1 --snapshots-metadata"
+        echo "virsh destroy $1; $(orden_undefine "$1")"
     fi
 }
 

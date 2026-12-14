@@ -277,9 +277,9 @@ ejecutar_eliminacion() {
     local d f x
     for d in ${ELIM_DOMINIOS[@]+"${ELIM_DOMINIOS[@]}"}; do
         virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! virsh undefine "$d" --snapshots-metadata >/dev/null 2>&1; then
+        if ! undefine_dominio "$d" >/dev/null; then
             error 22 "No se ha podido eliminar la máquina '$d'. Inténtalo a mano:
-  virsh destroy $d; virsh undefine $d --snapshots-metadata"
+  virsh destroy $d; $(orden_undefine "$d")"
         fi
         echo "  ✔ máquina $d eliminada"
     done

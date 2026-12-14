@@ -195,6 +195,14 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   máquinas se deciden antes que los sueltos, así que un disco suelto ilegible
   lo para. `--listar` y los menús no se paran: si libvirt falla, no muestran
   máquinas.
+- Las máquinas se eliminan siempre con `undefine_dominio` (y la orden que se
+  aconseja escribir a mano, con `orden_undefine`): `virsh undefine` con
+  `--snapshots-metadata --managed-save --checkpoints-metadata`. Sin las dos
+  últimas, libvirt se niega a eliminar una máquina con estado guardado
+  (`virsh managedsave`) o, apagada, con puntos de control. Si falla, el
+  error de `virsh`, si lo hay, sale tal cual antes del mensaje del script. No se
+  recoge con `$(…)`: en un subshell, las señales vuelven a su efecto normal, y
+  un Ctrl+C cortaría la orden mientras el script deshace lo creado.
 - Qué discos usa una máquina lo dice `discos_de_libvirt`, la única lectura
   (la usan la protección del borrado, `dominio_en_silo`, `discos_de_dominio`
   y la comprobación del deshacer). Une las dos definiciones: un disco

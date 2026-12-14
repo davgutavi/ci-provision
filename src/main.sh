@@ -251,10 +251,12 @@ revertir_cambios() {
         elif (( rc != 0 )); then
             continue
         fi
-        if virsh undefine "$dominio" --snapshots-metadata >/dev/null 2>&1; then
+        # Sin $(…): la orden la lanza el propio script, que es quien tiene
+        # las señales atrapadas mientras deshace
+        if undefine_dominio "$dominio" >/dev/null; then
             echo "  - dominio '$dominio' eliminado" >&2
         else
-            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: virsh undefine $dominio --snapshots-metadata" >&2
+            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: $(orden_undefine "$dominio")" >&2
         fi
     done
 
