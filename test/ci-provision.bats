@@ -2107,6 +2107,16 @@ PY
     [[ -e "$SILO/server1.qcow2" && -e "$SILO/server1-vdb.qcow2" ]]
 }
 
+@test "si al deshacer solo falla la consulta de la definición activa, tampoco se toca la máquina" {
+    MOCK_VIRT_INSTALL_FALLA_TARDE=1 MOCK_DOMBLKLIST_ACTIVA_FALLA_DE="${USUARIO}-server1" \
+        run bash "$SCRIPT" --extra-disks server1 </dev/null
+    assert_failure
+    assert_output --partial "dominio '${USUARIO}-server1': no se ha podido comprobar si es de esta ejecución"
+    refute_output --partial "no lo ha creado esta ejecución"
+    [[ -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [[ -e "$SILO/server1.qcow2" && -e "$SILO/server1-vdb.qcow2" ]]
+}
+
 @test "los discos tienen los permisos que pone qemu-img, también con umask 002" {
     ( umask 002 && bash "$SCRIPT" --extra-disks server1 </dev/null >/dev/null 2>&1 )
     [ "$(ls -l "$SILO/server1.qcow2" | cut -c1-10)" = "-rw-r--r--" ]
@@ -2176,6 +2186,31 @@ PY
     assert_output --partial "qué discos usa la máquina 'SERVIDOR-A-MANO'"
     assert_output --partial "Error de libvirt: error: Timed out"
     [ -e "$SILO/siguiente.qcow2" ] && [ -e "$SILO/amano.qcow2" ]
+}
+
+@test "una máquina tuya con una ISO de fuera del silo metida en caliente sigue siendo tuya" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio "${USUARIO}-amano" running "$SILO/amano.qcow2"
+    echo "/var/lib/libvirt/images/ubuntu.iso" > "$MOCK_STATE/dominios/${USUARIO}-amano/cdrom_caliente"
+    run bash "$SCRIPT" --listar
+    assert_success
+    assert_output --regexp "${USUARIO}-amano +en ejecución .*amano\.qcow2"
+    run bash "$SCRIPT" --si --eliminar amano </dev/null
+    assert_success
+    ! dominio_existe "${USUARIO}-amano"
+    [ ! -e "$SILO/amano.qcow2" ]
+}
+
+@test "una máquina con un disco de fuera del silo conectado en caliente no cuenta como tuya" {
+    qemu-img create -f qcow2 "$SILO/amano.qcow2" 1G >/dev/null
+    definir_dominio "${USUARIO}-amano" running "$SILO/amano.qcow2"
+    echo "/var/lib/libvirt/images/otro.qcow2" > "$MOCK_STATE/dominios/${USUARIO}-amano/discos_caliente"
+    run bash "$SCRIPT" --listar
+    refute_output --partial "${USUARIO}-amano"
+    run bash "$SCRIPT" --si --eliminar amano </dev/null
+    assert_output --partial "máquina ${USUARIO}-amano: sus discos no están en tu silo"
+    dominio_existe "${USUARIO}-amano"
+    [ -e "$SILO/amano.qcow2" ]
 }
 
 @test "--eliminar-todo no borra el disco con espacios en el nombre que usa otra máquina" {
