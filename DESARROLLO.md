@@ -51,6 +51,13 @@ y ejecuta:
 test_helper/bats-core/bin/bats test/
 ```
 
+Antes de cada commit, además, la comprobación estática, la misma que en GitHub
+(necesita `shellcheck`: `brew install shellcheck`):
+
+```bash
+bash -c 'for f in ci-provision.sh src/main.sh lib/*.sh tools/*.sh; do bash -n "$f" || exit 1; done' && shellcheck -S error -s bash ci-provision.sh && shellcheck -S warning -s bash tools/*.sh
+```
+
 Necesitan bash 4.3 o posterior, `qemu-img`, `jq`, `python3`, `shasum` (que es
 de perl) y `ssh-keygen`. Si falta algo, la suite lo dice al empezar.
 
@@ -152,10 +159,12 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
 - `set -euo pipefail` está activo. Nada de tuberías hacia un `awk` o `head`
   que salga antes de tiempo: el productor muere con SIGPIPE y el script entero
   aborta. Recoge la salida en una variable y filtra con un here-string.
-- `qemu-img info` sobre el disco de una máquina en ejecución necesita `-U`.
+- `qemu-img info` sobre el disco de una máquina en ejecución necesita `-U`
+  (anotado el 21-sep-2026).
 - El script fija `LIBVIRT_DEFAULT_URI=qemu:///system`: sin sesión de login, o
   con la variable heredada (el libvirt de Homebrew pone `qemu:///session`),
-  virsh no vería las máquinas y todo parecería suelto.
+  virsh no vería las máquinas y todo parecería suelto (anotado el
+  19-oct-2026).
 - Las confirmaciones (`confirmar`) no se dan por buenas sin terminal: hace
   falta `--si` (error 23). La batería lo pasa siempre.
 - Qué se puede borrar lo decide `filtrar_borrables` (limpieza.sh), común a
@@ -272,21 +281,24 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   ceros: los discos extra acaban ocupando en el servidor casi su tamaño
   completo. Uno de los servidores se llenó así en diciembre de 2026. Con ellas,
   los ceros no ocupan sitio y lo que la máquina descarta (`fstrim`,
-  `lvremove`) se devuelve al servidor. Las máquinas creadas antes no cambian.
+  `lvremove`) se devuelve al servidor. Las máquinas creadas antes no cambian
+  (anotado el 10-dic-2026).
 - `virsh change-media --eject` con `--live --config` a la vez falla en cuanto
   una de las dos definiciones ya está limpia; se hacen por separado y se
-  decide por el estado final.
+  decide por el estado final (anotado el 21-sep-2026).
 - El guest agent responde en cuanto la máquina arranca; para saber si
   cloud-init ha terminado se ejecuta `cloud-init status` dentro de la máquina
   con `virsh qemu-agent-command` (guest-exec). Está comprobado que funciona
-  para un usuario normal en los servidores de la asignatura.
+  para un usuario normal en los servidores de la asignatura (anotado el
+  21-sep-2026).
 - Los nodos del clúster son copias COW de la base con un `instance-id`
   nuevo: eso es lo que hace que cloud-init los vuelva a configurar. Con
   `--imagen ubuntu-base` funciona igual: esa imagen trae cloud-init con NoCloud.
 - En el user-data solo van claves vigentes en el cloud-init de Ubuntu 24.04
   (`chpasswd: users:`, `ssh_authorized_keys`). Una obsoleta (`chpasswd: list:`,
   `ssh-authorized-keys`) deja el estado en `degraded done`, que el script trata
-  como error. Debian 12 (cloud-init 22.4) también acepta la sintaxis nueva.
+  como error. Debian 12 (cloud-init 22.4) también acepta la sintaxis nueva
+  (anotado el 19-oct-2026).
 - Con `--base`, el tipo de imagen (y con él la variante de SO y cómo queda
   `administrador`) se deduce del nombre de la última imagen de su cadena de
   respaldo, o del propio fichero si no es copia de nada
