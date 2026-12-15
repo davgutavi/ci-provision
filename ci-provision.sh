@@ -3786,13 +3786,16 @@ revertir_cambios() {
         if undefine_dominio "$dominio" >/dev/null; then
             echo "  - dominio '$dominio' eliminado" >&2
         else
+            # Sigue definida y apuntando a sus discos: se conservan con ella
             echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: $(orden_undefine "$dominio")" >&2
+            cortado=true
         fi
     done
 
     if $cortado; then
-        # Sin saber en qué estado ha quedado la máquina, no se borran discos que
-        # podría estar usando. --eliminar lo comprueba todo y lo elimina.
+        # Sin saber en qué estado ha quedado la máquina, o si sigue definida, no
+        # se borran discos que podría estar usando. --eliminar lo comprueba todo
+        # y lo elimina.
         local maquinas=()
         for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
             en_lista "$dominio" ${ajenos[@]+"${ajenos[@]}"} && continue

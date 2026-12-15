@@ -877,7 +877,11 @@ sys.exit(p.returncode)
 PY
     assert_failure 130
     assert_output --partial "dominio '${USUARIO}-server1': no se ha podido eliminar. Hazlo tú: virsh undefine ${USUARIO}-server1"
-    assert_output --partial "disco '$SILO/server1-vdg.qcow2' eliminado"
+    # El deshacer llega al final; la máquina puede seguir definida, así que sus
+    # discos se conservan
+    assert_output --partial "Se conservan los discos y los ficheros cloud-init de esta ejecución"
+    assert_output --partial "$SCRIPT --eliminar server1"
+    [ -e "$SILO/server1-vdg.qcow2" ]
 }
 
 @test "combinaciones incompatibles: error 10 (y --disco igual a un disco extra: 16)" {
@@ -1381,6 +1385,24 @@ PY
     assert_output --partial "error: Requested operation is not valid: cannot delete inactive domain"
     assert_output --partial "dominio '${USUARIO}-server1': no se ha podido eliminar. Hazlo tú:"
     assert_output --partial "Hazlo tú: virsh undefine ${USUARIO}-server1 --snapshots-metadata --managed-save --checkpoints-metadata"
+}
+
+@test "si al deshacer no se consigue eliminar la máquina, se conservan sus discos y su cloud-init" {
+    MOCK_VIRT_INSTALL_FALLA_TARDE=1 MOCK_UNDEFINE_FALLA=1 run bash "$SCRIPT" --extra-disks server1 </dev/null
+    assert_failure
+    assert_output --partial "dominio '${USUARIO}-server1': no se ha podido eliminar"
+    assert_output --partial "Se conservan los discos y los ficheros cloud-init de esta ejecución"
+    assert_output --partial "$SCRIPT --eliminar server1"
+    refute_output --partial "eliminado"
+    # La máquina sigue definida, y lo que usa sigue ahí
+    [[ -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [[ -e "$SILO/server1.qcow2" && -e "$SILO/server1-vdg.qcow2" ]]
+    [[ -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+    # Y la orden que se propone lo elimina todo
+    run bash "$SCRIPT" --eliminar --si server1 </dev/null
+    assert_success
+    [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [ -z "$(compgen -G "$SILO/server1*")" ]
 }
 
 @test "--eliminar elimina una máquina con estado guardado (virsh managedsave) y sus discos" {
