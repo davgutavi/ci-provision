@@ -1896,10 +1896,10 @@ PY
 }
 
 #############################################
-# Regresión de la auditoría de la v3.0.0
+# Casos límite: borrado, validación, red y cloud-init
 #############################################
 
-@test "auditoría 1: --eliminar-todo no borra la imagen base de una copia que se conserva (aunque sea indirecta)" {
+@test "--eliminar-todo no borra la imagen base de una copia que se conserva (aunque sea indirecta)" {
     run bash "$SCRIPT" --glusterfs gluster-base
     assert_success
     # Cadena: gluster-base ← intermedia ← copia, y 'copia' la usa una máquina hecha a mano
@@ -1914,7 +1914,7 @@ PY
     [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/intermedia.qcow2" ] && [ -e "$SILO/copia.qcow2" ]
 }
 
-@test "auditoría 1: --eliminar conserva la base de un disco que se queda porque lo usa otra máquina" {
+@test "--eliminar conserva la base de un disco que se queda porque lo usa otra máquina" {
     run bash "$SCRIPT" --glusterfs gluster-base
     assert_success
     run bash "$SCRIPT" --base gluster-base.qcow2 server1
@@ -1929,7 +1929,7 @@ PY
     refute dominio_existe "${USUARIO}-server1"
 }
 
-@test "auditoría 2: sin terminal y sin --si no se elimina nada (error 23); libvirt del sistema" {
+@test "sin terminal y sin --si no se elimina nada (error 23); libvirt del sistema" {
     run bash "$SCRIPT" server1
     assert_success
     [ "$(cat "$MOCK_STATE/uri")" = "qemu:///system" ]
@@ -1951,7 +1951,7 @@ PY
     [ "$(cat "$MOCK_STATE/uri")" = "qemu:///system" ]
 }
 
-@test "auditoría 3: --eliminar y --limpiar no borran un disco que usa una máquina con otro nombre" {
+@test "--eliminar y --limpiar no borran un disco que usa una máquina con otro nombre" {
     run bash "$SCRIPT" server1
     assert_success
     run bash "$SCRIPT" --si --eliminar server1 </dev/null
@@ -1968,7 +1968,7 @@ PY
     [ "$(qinfo "$SILO/server1.qcow2" '."virtual-size"')" = "1073741824" ]
 }
 
-@test "auditoría 4: con --prefijo no se tocan las máquinas de otro usuario que se llamen igual" {
+@test "con --prefijo no se tocan las máquinas de otro usuario que se llamen igual" {
     # 'demo-server1' es de otro usuario: sus discos no están en este silo
     definir_dominio demo-server1 running /home/otro/imagenesMV/server1.qcow2
     run bash "$SCRIPT" --si --prefijo demo --limpiar server1 </dev/null
@@ -1995,7 +1995,7 @@ PY
     dominio_existe "${USUARIO}-server1"
 }
 
-@test "auditoría 5 y 6: --menu --dry-run no crea nada; la contraseña no va en la línea de órdenes" {
+@test "--menu --dry-run no crea nada; la contraseña no va en la línea de órdenes" {
     export MOCK_WHIPTAIL="$BATS_TEST_TMPDIR/respuestas"
     printf '%s\n' "0 basica" "0 web" "0 " "0 noble" "0 \"ssh-pass\"" "0 Secreta1" "0" "1" > "$MOCK_WHIPTAIL"
     # Un 'bash' que anota sus argumentos: así se ve qué recibe el proceso hijo
@@ -2014,7 +2014,7 @@ PY
     grep -q "password: 'Secreta1'" "$SILO/cloudinit-${USUARIO}-web.dry-run/cip-user.yaml"
 }
 
-@test "auditoría 7: cloud-init terminado con avisos (código 2) no se da por bueno en la base GlusterFS" {
+@test "cloud-init terminado con avisos (código 2) no se da por bueno en la base GlusterFS" {
     MOCK_CI_RESULT=degraded run bash "$SCRIPT" --glusterfs gluster-base
     assert_failure 71
     MOCK_CI_RESULT=degraded run bash "$SCRIPT" server1
@@ -2022,7 +2022,7 @@ PY
     assert_output --partial "informa de errores"
 }
 
-@test "auditoría 8: --base con la cadena rota (39), sin imagen reconocible (aviso) o con --imagen" {
+@test "--base con la cadena rota (39), sin imagen reconocible (aviso) o con --imagen" {
     (cd "$SILO" && qemu-img create -u -f qcow2 -b no-existe.qcow2 -F qcow2 rota.qcow2 1G >/dev/null)
     run bash "$SCRIPT" --dry-run --base rota.qcow2 server1
     assert_failure 39
@@ -2039,14 +2039,14 @@ PY
     assert_output --partial "variante debian12"
 }
 
-@test "auditoría 9: una clave pública con ': ' en el comentario va entre comillas en el YAML" {
+@test "una clave pública con ': ' en el comentario va entre comillas en el YAML" {
     echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFalsa David: portátil #1" > "$HOME/.ssh/id_rsa.pub"
     run bash "$SCRIPT" --dry-run server1
     assert_success
     grep -qxF "      - 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFalsa David: portátil #1'" "$SILO/cloudinit-${USUARIO}-server1.dry-run/cip-user.yaml"
 }
 
-@test "auditoría 10: si el DHCP ocupa .10-.13, el clúster propone --ip-inicial, que funciona" {
+@test "si el DHCP ocupa .10-.13, el clúster propone --ip-inicial, que funciona" {
     quitar_red "${USUARIO}-red"
     definir_red "${USUARIO}-red" 192.168.144.1 255.255.255.0 192.168.144.2 192.168.144.127
     run bash "$SCRIPT" --dry-run --gluster-cluster
@@ -2063,7 +2063,7 @@ PY
     assert_failure 10
 }
 
-@test "auditoría 11: una IP fija que ya tiene otra máquina, o que responde a ping, se rechaza" {
+@test "una IP fija que ya tiene otra máquina, o que responde a ping, se rechaza" {
     run bash "$SCRIPT" server1 192.168.7.2
     assert_success
     run bash "$SCRIPT" --dry-run server2 192.168.7.2
@@ -2550,7 +2550,7 @@ XML
     assert_output "$(printf '%s\t%s\n%s\t' "/s/a&b.qcow2" "/s/l'base.qcow2" "/s/l'base.qcow2")"
 }
 
-@test "auditoría 12: --base no admite el disco de una máquina apagada" {
+@test "--base no admite el disco de una máquina apagada" {
     run bash "$SCRIPT" server1
     assert_success
     run virsh shutdown "${USUARIO}-server1"
@@ -2559,7 +2559,7 @@ XML
     assert_output --partial "es el disco de la máquina '${USUARIO}-server1'"
 }
 
-@test "auditoría 14: números con ceros a la izquierda se leen en decimal" {
+@test "números con ceros a la izquierda se leen en decimal" {
     run bash "$SCRIPT" --dry-run --tam 080G --ram 0900 --vcpus 02 server1 192.168.7.020
     assert_success
     refute_output --partial "value too great"
@@ -2576,7 +2576,7 @@ XML
     assert_failure 15
 }
 
-@test "auditoría 15: una red con DHCPv6 no rompe nada" {
+@test "una red con DHCPv6 no rompe nada" {
     quitar_red "${USUARIO}-red"
     {
         echo "<network>"
@@ -2596,7 +2596,7 @@ XML
     assert_failure 42
 }
 
-@test "auditoría 16, 17 y 22: mensajes de --user-pass, de la base que ya existe y de la clave pública" {
+@test "mensajes de --user-pass, de la base que ya existe y de la clave pública" {
     run bash "$SCRIPT" --user-pass x server1
     assert_failure 12
     assert_output --partial "por consola entra root"
@@ -2613,13 +2613,13 @@ XML
     refute_output --partial "1 líneas"
 }
 
-@test "auditoría 18: los fuentes funcionan sin generar el script (src/main.sh carga todas las librerías)" {
+@test "los fuentes funcionan sin generar el script (src/main.sh carga todas las librerías)" {
     run bash "$REPO_DIR/src/main.sh" --listar
     assert_success
     assert_output --partial "Discos del silo sin máquina"
 }
 
-@test "auditoría 19: las variables de entorno de espera llevan prefijo y se validan" {
+@test "las variables de entorno de espera llevan prefijo y se validan" {
     CI_PROVISION_POLL_SECS=x run bash "$SCRIPT" --dry-run server1
     assert_failure 13
     assert_output --partial "CI_PROVISION_POLL_SECS"
@@ -2630,13 +2630,13 @@ XML
     assert_success
 }
 
-@test "auditoría 20: el instance-id es nuevo en cada creación" {
+@test "el instance-id es nuevo en cada creación" {
     run bash "$SCRIPT" --dry-run server1
     assert_success
     grep -qE "^instance-id: ${USUARIO}-server1-[0-9]{14}$" "$SILO/cloudinit-${USUARIO}-server1.dry-run/cip-meta.yaml"
 }
 
-@test "auditoría 21: el asistente rechaza nombres que empiezan por '-' y la ficha respeta --prefijo" {
+@test "el asistente rechaza nombres que empiezan por '-' y la ficha respeta --prefijo" {
     export MOCK_WHIPTAIL="$BATS_TEST_TMPDIR/respuestas"
     printf '%s\n' "0 basica" "0 -h" "0" "1" > "$MOCK_WHIPTAIL"
     run bash "$SCRIPT" --menu </dev/null
@@ -2651,7 +2651,7 @@ XML
     grep -q -- "--prefijo demo --eliminar server1" "$MOCK_STATE/log"
 }
 
-@test "auditoría 23: los nodos de ubuntu-base avisan de la contraseña común" {
+@test "los nodos de ubuntu-base avisan de la contraseña común" {
     run bash "$SCRIPT" --gluster-cluster --imagen ubuntu-base --no-wait
     assert_success
     assert_output --partial "AVISO: 'administrador' conserva la contraseña de ubuntu-base"
@@ -2660,7 +2660,7 @@ XML
     refute_output --partial "conserva la contraseña de ubuntu-base"
 }
 
-@test "auditoría 24: la descarga se comprueba con la suma publicada; la copia compartida evita descargar" {
+@test "la descarga se comprueba con la suma publicada; la copia compartida evita descargar" {
     rm -f "$SILO/noble-server-cloudimg-amd64.img"
     MOCK_SUMAS_MAL=1 run bash "$SCRIPT" --no-wait server1
     assert_failure 37
@@ -2684,14 +2684,14 @@ XML
     [ -e "$SILO/noble-server-cloudimg-amd64.img" ]
 }
 
-@test "auditoría 25: el rollback quita también los ficheros cloud-init" {
+@test "el rollback quita también los ficheros cloud-init" {
     MOCK_VIRT_INSTALL_FALLA=1 run bash "$SCRIPT" server1
     assert_failure
     [ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]
     assert_output --partial "ficheros cloud-init"
 }
 
-@test "auditoría 26: si la ISO sigue también en la definición persistente, se expulsa de las dos" {
+@test "si la ISO sigue también en la definición persistente, se expulsa de las dos" {
     MOCK_ISO_PERSISTENTE=1 run bash "$SCRIPT" server1
     assert_success
     assert_output --partial "Medio de cloud-init expulsado"
@@ -2699,7 +2699,7 @@ XML
     [ ! -e "$MOCK_STATE/dominios/${USUARIO}-server1/iso_persistente" ]
 }
 
-@test "auditoría 13: --listar lee cada disco del silo una sola vez" {
+@test "--listar lee cada disco del silo una sola vez" {
     local i
     for i in $(seq 1 15); do
         qemu-img create -f qcow2 "$SILO/suelto$i.qcow2" 1G >/dev/null
