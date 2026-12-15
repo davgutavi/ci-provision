@@ -407,13 +407,13 @@ qinfo() {
     grep -q "^#cloud-config" "$u"
     # Sintaxis vigente de chpasswd (la de 'list:' deja cloud-init en 'degraded done')
     [ "$(sed -n '/^chpasswd:/,/^[a-z]/p' "$u" | tr -s ' \n' ' ')" = "chpasswd: expire: false users: - name: root password: s1st3mas type: text ssh_pwauth: false " ]
-    ! grep -q "list:" "$u"
-    ! grep -q "ssh-authorized-keys" "$u"
+    refute grep -q "list:" "$u"
+    refute grep -q "ssh-authorized-keys" "$u"
     grep -q "sudo: \['ALL=(ALL) NOPASSWD:ALL'\]" "$u"
     grep -q "^ssh_pwauth: false" "$u"
     grep -A1 "ssh_authorized_keys:" "$u" | grep -q "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0falsa"
     grep -q "qemu-guest-agent" "$u"
-    ! grep -q "glusterfs-server" "$u"
+    refute grep -q "glusterfs-server" "$u"
     grep -q "instance-id: ${USUARIO}-server1" "$SILO/cloudinit-${USUARIO}-server1/cip-meta.yaml"
     grep -q "local-hostname: server1" "$SILO/cloudinit-${USUARIO}-server1/cip-meta.yaml"
 }
@@ -422,8 +422,8 @@ qinfo() {
     run bash "$SCRIPT" --no-root server1
     assert_success
     local u="$SILO/cloudinit-${USUARIO}-server1/cip-user.yaml"
-    ! grep -q "name: root" "$u"
-    ! grep -q "chpasswd" "$u"
+    refute grep -q "name: root" "$u"
+    refute grep -q "chpasswd" "$u"
     assert_output --partial "nadie entra por consola"
 }
 
@@ -440,7 +440,7 @@ qinfo() {
     assert_success
     local u="$SILO/cloudinit-${USUARIO}-server1/cip-user.yaml"
     grep -A1 "^    - name: administrador" "$u" | grep -q "password: 'MiPass1'"
-    ! grep -q "name: root" "$u"
+    refute grep -q "name: root" "$u"
 }
 
 @test "--base en una máquina suelta: copia COW de esa imagen, sin descargar nada" {
@@ -512,7 +512,7 @@ qinfo() {
     grep -q -- "- 192.168.7.2/24" "$n"
     grep -q "routes:" "$n"
     grep -q "via: 192.168.7.1" "$n"
-    ! grep -q "gateway4" "$n"
+    refute grep -q "gateway4" "$n"
     grep -q "150.214.186.69" "$n"
 
     assert_output --partial "IP           : 192.168.7.2 (fija)"
@@ -534,7 +534,7 @@ qinfo() {
     [ "$(llamadas 'domifaddr')" -ge 1 ]
     [ "$(llamadas "shutdown ${USUARIO}-gluster-base")" -eq 1 ]
     [ "$(llamadas "undefine ${USUARIO}-gluster-base")" -eq 1 ]
-    ! dominio_existe "${USUARIO}-gluster-base"
+    refute dominio_existe "${USUARIO}-gluster-base"
     [ "$(qinfo "$SILO/gluster-base.qcow2" '."backing-filename"')" = "noble-server-cloudimg-amd64.img" ]
     assert_output --partial "Imagen base GlusterFS lista"
     assert_output --partial "qemu-img create -f qcow2 -b gluster-base.qcow2"
@@ -554,7 +554,7 @@ qinfo() {
     # administrador: solo se le añade la clave; su contraseña y su sudo, intactos
     local u="$SILO/cloudinit-${USUARIO}-gluster-base/cip-user.yaml"
     [ "$(sed -n '/^users:/,/^[a-z]/p' "$u" | tr -s ' \n' ' ')" = "users: - name: administrador lock_passwd: false ssh_authorized_keys: - 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0falsa ${USUARIO}@test' chpasswd: " ]
-    ! grep -q "ssh_pwauth" "$u"
+    refute grep -q "ssh_pwauth" "$u"
     grep -A1 "^    - name: root" "$u" | grep -q "password: s1st3mas"
 }
 
@@ -562,7 +562,7 @@ qinfo() {
     run bash "$SCRIPT" --no-root --imagen ubuntu-base --glusterfs gluster-base
     assert_success
     grep -q "^  - passwd -l root" "$SILO/cloudinit-${USUARIO}-gluster-base/cip-user.yaml"
-    ! grep -q "chpasswd" "$SILO/cloudinit-${USUARIO}-gluster-base/cip-user.yaml"
+    refute grep -q "chpasswd" "$SILO/cloudinit-${USUARIO}-gluster-base/cip-user.yaml"
 }
 
 @test "ubuntu-base: no se admite en una máquina suelta, y si no está, error 39" {
@@ -598,7 +598,7 @@ qinfo() {
     MOCK_EXEC_UNSUPPORTED=1 run bash "$SCRIPT" --glusterfs gluster-base
     assert_failure 70
     assert_output --partial "No se ha podido confirmar"
-    ! dominio_existe "${USUARIO}-gluster-base"
+    refute dominio_existe "${USUARIO}-gluster-base"
     [ ! -e "$SILO/gluster-base.qcow2" ]
     [ -e "$UBUNTU_BASE_COMPARTIDA" ]
 }
@@ -653,7 +653,7 @@ qinfo() {
     MOCK_VIRT_INSTALL_FALLA_TARDE=1 run bash "$SCRIPT" --extra-disks server1
     assert_failure
     assert_output --partial "dominio '${USUARIO}-server1' eliminado"
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/server1-vdg.qcow2" ]
 }
 
@@ -980,7 +980,7 @@ PY
     run bash "$SCRIPT" --dry-run --gluster-cluster --base gluster-base.qcow2
     assert_success
     assert_output --partial "ubuntu-base.qcow2 del boletín 1); variante ubuntu24.04"
-    ! grep -q "NOPASSWD" "$SILO/cloudinit-${USUARIO}-server1.dry-run/cip-user.yaml"
+    refute grep -q "NOPASSWD" "$SILO/cloudinit-${USUARIO}-server1.dry-run/cip-user.yaml"
     grep -q "lock_passwd: false" "$SILO/cloudinit-${USUARIO}-server1.dry-run/cip-user.yaml"
 }
 
@@ -1032,7 +1032,7 @@ PY
     run bash "$SCRIPT" --si --eliminar server1 </dev/null
     assert_success
     assert_output --partial "máquina ${USUARIO}-server1 eliminada"
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/server1-vdb.qcow2" ] && [ ! -e "$SILO/server1-vdg.qcow2" ]
     [ ! -d "$SILO/cloudinit-${USUARIO}-server1" ]
     dominio_existe "${USUARIO}-server2"
@@ -1070,7 +1070,7 @@ PY
     [ ! -d "$SILO/cloudinit-${USUARIO}-gluster-base" ]
     run bash "$SCRIPT" --si --eliminar nodo1 gluster-base </dev/null
     assert_success
-    ! dominio_existe "${USUARIO}-nodo1"
+    refute dominio_existe "${USUARIO}-nodo1"
     [ ! -e "$SILO/nodo1.qcow2" ] && [ ! -e "$SILO/gluster-base.qcow2" ]
 }
 
@@ -1086,7 +1086,7 @@ PY
     dominio_existe "${USUARIO}-server1"
     run bash "$SCRIPT" --si --eliminar-todo </dev/null
     assert_success
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/gluster-base.qcow2" ]
     [ -e "$SILO/debian12.qcow2" ] && [ -e "$SILO/noble-server-cloudimg-amd64.img" ]
     [ -e "$UBUNTU_BASE_COMPARTIDA" ]
@@ -1095,7 +1095,7 @@ PY
     assert_output --partial "demo-server1.qcow2: lo usa la máquina 'demo-server1'"
     run bash "$SCRIPT" --si --prefijo demo --eliminar-todo </dev/null
     assert_success
-    ! dominio_existe "demo-server1"
+    refute dominio_existe "demo-server1"
     [ ! -e "$SILO/demo-server1.qcow2" ]
     run bash "$SCRIPT" --si --eliminar-todo </dev/null
     assert_failure 22
@@ -1155,7 +1155,7 @@ PY
     assert_output --partial "→ $SCRIPT --si --extra-disks server1 192.168.7.2"
     assert_output --partial "→ $SCRIPT --si --eliminar server1"
     grep -q -- '--checklist .* server1 en ejecución off' "$MOCK_STATE/log"
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1-vdb.qcow2" ]
 }
 
@@ -1186,7 +1186,7 @@ PY
     assert_success
     assert_output --partial "Interrumpido por el usuario."
     assert_output --partial "(el comando ha terminado con el código 130)"
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ]
 }
 
@@ -1329,7 +1329,7 @@ PY
     [ -e "$SILO/gluster-base.qcow2" ]
     assert_output --partial "--base gluster-base.qcow2"
     assert_output --partial "se conserva"
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/server3.qcow2" ]
 }
 
@@ -1530,7 +1530,7 @@ PY
     assert_output --partial "administrador, contraseña: Clave1"
     refute_output --partial "virt-viewer --connect"
     grep -q "password: 'Clave1'" "$SILO/cloudinit-${USUARIO}-server3/cip-user.yaml"
-    ! grep -q "name: root" "$SILO/cloudinit-${USUARIO}-server3/cip-user.yaml"
+    refute grep -q "name: root" "$SILO/cloudinit-${USUARIO}-server3/cip-user.yaml"
 }
 
 @test "clúster desde ubuntu-base: --tam menor que 64G no vale; uno mayor amplía la copia y los nodos" {
@@ -1593,7 +1593,7 @@ PY
     assert_output --partial "rm $SILO/server1.qcow2"
     assert_output --partial "--limpiar"
     [ "$(llamadas '^virt-install')" -eq 0 ]
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
 }
 
 @test "si el dominio ya existe: error 21 con el undefine" {
@@ -1636,7 +1636,7 @@ PY
     [ ! -e "$SILO/server1-vdb.qcow2" ]
     [ ! -e "$SILO/server1-vdg.qcow2" ]
     [ -e "$SILO/debian12.qcow2" ]
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
 }
 
 @test "un error de validación no deja rastro" {
@@ -1715,7 +1715,7 @@ PY
     # se espera, se apaga y se elimina su dominio; el disco queda
     [ "$(llamadas "shutdown ${USUARIO}-gluster-base")" -eq 1 ]
     [ "$(llamadas "undefine ${USUARIO}-gluster-base")" -eq 1 ]
-    ! dominio_existe "${USUARIO}-gluster-base"
+    refute dominio_existe "${USUARIO}-gluster-base"
     [ "$(qinfo "$SILO/gluster-base.qcow2" '."backing-filename"')" = "noble-server-cloudimg-amd64.img" ]
     grep -q "glusterfs-server" "$SILO/cloudinit-${USUARIO}-gluster-base/cip-user.yaml"
 
@@ -1741,23 +1741,23 @@ PY
     local un="$SILO/cloudinit-${USUARIO}-server2/cip-user.yaml"
     grep -q "^package_update: false" "$un"
     grep -q "^manage_etc_hosts: false" "$un"
-    ! grep -q "glusterfs-server" "$un"
+    refute grep -q "glusterfs-server" "$un"
     grep -q "192.168.7.10 server1" "$un"
     grep -q "192.168.7.13 server4" "$un"
     grep -q "127.0.1.1 server2" "$un"
     grep -q "device: /dev/vdb" "$un"
     grep -q "device: /dev/vdd" "$un"
-    ! grep -q "device: /dev/vde" "$un"
+    refute grep -q "device: /dev/vde" "$un"
     grep -q "filesystem: xfs" "$un"
     # fstab con las mismas líneas que muestra el manual, y montaje en runcmd
     grep -q "/dev/vdc /gluster2 xfs auto,async,nofail 0 0' >> /etc/fstab" "$un"
     grep -q "mkdir -p /gluster1 /gluster2 /gluster3" "$un"
     grep -q -- "- mount -a" "$un"
-    ! grep -q "^mounts:" "$un"
+    refute grep -q "^mounts:" "$un"
     # administrador como en SERVER1: tu clave y sudo sin contraseña
     grep -q "NOPASSWD" "$un"
     grep -q "^ssh_pwauth: false" "$un"
-    ! grep -q "lock_passwd" "$un"
+    refute grep -q "lock_passwd" "$un"
     grep -q "instance-id: ${USUARIO}-server2" "$SILO/cloudinit-${USUARIO}-server2/cip-meta.yaml"
     grep -q -- "- 192.168.7.11/24" "$SILO/cloudinit-${USUARIO}-server2/cip-net.yaml"
 
@@ -1784,7 +1784,7 @@ PY
     local linea
     linea="$(grep "^virt-install.*--name ${USUARIO}-server3 " "$MOCK_STATE/log")"
     [ "$(grep -o -- '--disk path=' <<< "$linea" | wc -l | tr -d ' ')" -eq 8 ]
-    ! grep -q "device: /dev/vde" "$SILO/cloudinit-${USUARIO}-server3/cip-user.yaml"
+    refute grep -q "device: /dev/vde" "$SILO/cloudinit-${USUARIO}-server3/cip-user.yaml"
     assert_output --partial "vdb, vdc y vdd en xfs, montados en /gluster1 /gluster2 /gluster3; vde..vdh sin formatear"
     run bash "$SCRIPT" --dry-run --prefijo otro --gluster-cluster --discos-nodo 4 --ip-inicial 20
     assert_success
@@ -1867,7 +1867,7 @@ PY
     assert_failure 70
     assert_output --partial "Si el dominio siguiera ahí: virsh destroy ${USUARIO}-gluster-base; virsh undefine ${USUARIO}-gluster-base --snapshots-metadata --managed-save --checkpoints-metadata"
     assert_output --partial "Deshaciendo"
-    ! dominio_existe "${USUARIO}-gluster-base"
+    refute dominio_existe "${USUARIO}-gluster-base"
     [ ! -e "$SILO/gluster-base.qcow2" ]
     [ ! -e "$SILO/server1.qcow2" ]
 }
@@ -1877,7 +1877,7 @@ PY
     assert_failure 71
     dominio_existe "${USUARIO}-gluster-base"
     [ -e "$SILO/gluster-base.qcow2" ]
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ]
 }
 
@@ -1926,7 +1926,7 @@ PY
     assert_output --partial "server1.qcow2: lo usa la máquina '${USUARIO}-copia'"
     assert_output --partial "gluster-base.qcow2: es la imagen base de server1.qcow2, que se conserva"
     [ -e "$SILO/gluster-base.qcow2" ] && [ -e "$SILO/server1.qcow2" ]
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
 }
 
 @test "auditoría 2: sin terminal y sin --si no se elimina nada (error 23); libvirt del sistema" {
@@ -2007,10 +2007,10 @@ PY
     assert_success
     assert_output --partial "→ $SCRIPT --dry-run --ssh-pass •••••• web"
     assert_output --partial "MODO SIMULACIÓN"
-    ! dominio_existe "${USUARIO}-web"
+    refute dominio_existe "${USUARIO}-web"
     [ ! -e "$SILO/web.qcow2" ]
     grep -q -- "--ssh-pass - web" "$MOCK_STATE/argv"
-    ! grep -q "Secreta1" "$MOCK_STATE/argv"
+    refute grep -q "Secreta1" "$MOCK_STATE/argv"
     grep -q "password: 'Secreta1'" "$SILO/cloudinit-${USUARIO}-web.dry-run/cip-user.yaml"
 }
 
@@ -2310,7 +2310,7 @@ PY
     assert_output --regexp "${USUARIO}-amano +en ejecución .*amano\.qcow2"
     run bash "$SCRIPT" --si --eliminar amano </dev/null
     assert_success
-    ! dominio_existe "${USUARIO}-amano"
+    refute dominio_existe "${USUARIO}-amano"
     [ ! -e "$SILO/amano.qcow2" ]
 }
 
@@ -2347,7 +2347,7 @@ PY
     refute_output --partial "caliente.qcow2"
     run bash "$SCRIPT" --si --eliminar amano </dev/null
     assert_success
-    ! dominio_existe "${USUARIO}-amano"
+    refute dominio_existe "${USUARIO}-amano"
     [ ! -e "$SILO/mi disco.qcow2" ] && [ ! -e "$SILO/caliente.qcow2" ]
 }
 
@@ -2370,7 +2370,7 @@ PY
     chmod 000 "$SILO/server1.qcow2"
     run bash "$SCRIPT" --si --eliminar server1 </dev/null
     assert_success
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ]
 }
 
@@ -2392,7 +2392,7 @@ PY
     assert_success
     MOCK_LIST_FANTASMA=YA-NO-ESTA run bash "$SCRIPT" --si --eliminar server1 </dev/null
     assert_success
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ ! -e "$SILO/server1.qcow2" ]
 }
 
@@ -2426,7 +2426,7 @@ PY
     run bash "$SCRIPT" --si --eliminar server1 </dev/null
     chmod 644 "$SILO/suelto.qcow2"
     assert_success
-    ! dominio_existe "${USUARIO}-server1"
+    refute dominio_existe "${USUARIO}-server1"
     [ -e "$SILO/server1.qcow2" ]
 }
 
@@ -2803,7 +2803,7 @@ huella() {
     done
     # La base se construye de cero y su dominio no queda
     [ -e "$SILO/gluster-base.qcow2" ]
-    ! dominio_existe "${USUARIO}-gluster-base"
+    refute dominio_existe "${USUARIO}-gluster-base"
 }
 
 @test "--examen-glusterfs: tras el reinicio en frío los deja apagados, con la instantánea estado_inicial" {
