@@ -288,9 +288,13 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   `ssh-authorized-keys`) deja el estado en `degraded done`, que el script trata
   como error. Debian 12 (cloud-init 22.4) también acepta la sintaxis nueva.
 - Con `--base`, el tipo de imagen (y con él la variante de SO y cómo queda
-  `administrador`) se deduce de la última imagen de su cadena de respaldo
-  (`deducir_imagen_de_base`); un fichero sin respaldo se trata como una copia
-  de ubuntu-base.
+  `administrador`) se deduce del nombre de la última imagen de su cadena de
+  respaldo, o del propio fichero si no es copia de nada
+  (`deducir_imagen_de_base`, sin distinguir mayúsculas): si contiene `debian`,
+  Debian 12; si empieza por `noble` o contiene `cloudimg`, Ubuntu 24.04; si
+  contiene `ubuntu-base` o `gluster`, ubuntu-base. Un
+  nombre que no se reconoce se trata como imagen cloud de Ubuntu 24.04, con un
+  aviso que remite a `--imagen`. Con `--imagen` no se deduce nada.
 - Las imágenes cloud (`imagen_protegida`) no se borran nunca, ni con
   `--limpiar` ni con `--eliminar`/`--eliminar-todo`.
 - `tools/build.sh` concatena las librerías **antes** de `src/main.sh` y solo
