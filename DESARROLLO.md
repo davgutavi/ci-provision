@@ -204,8 +204,11 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   error de `virsh`, si lo hay, sale tal cual antes del mensaje del script. No se
   recoge con `$(…)`: en un subshell, las señales vuelven a su efecto normal, y
   un Ctrl+C cortaría la orden mientras el script deshace lo creado. Si falla
-  al deshacer, la máquina sigue definida: sus discos y sus ficheros cloud-init
-  se conservan, y el script da la orden `--eliminar`.
+  al deshacer, la máquina sigue definida y, como cuando el deshacer se
+  interrumpe, se conservan todos los discos y ficheros cloud-init de la
+  ejecución, y el script da la orden `--eliminar` con todas sus máquinas. Solo
+  se borra el cloud-init de una máquina que ya se eliminó durante la ejecución
+  (la de la imagen base del clúster), porque esa orden no la nombra.
 - Qué discos usa una máquina lo dice `discos_de_libvirt`, la única lectura
   (la usan la protección del borrado, `dominio_en_silo`, `discos_de_dominio`
   y la comprobación del deshacer). Une las dos definiciones: un disco

@@ -266,7 +266,14 @@ revertir_cambios() {
         # Sin saber en qué estado ha quedado la máquina, o si sigue definida, no
         # se borran discos que podría estar usando. --eliminar lo comprueba todo
         # y lo elimina.
-        local maquinas=()
+        local maquinas=() dir
+        # Salvo el cloud-init de una máquina que el script ya eliminó a
+        # propósito (la de la imagen base del clúster): no lo usa nadie, y
+        # --eliminar no la nombraría
+        for dir in ${DIRS_CREADOS[@]+"${DIRS_CREADOS[@]}"}; do
+            en_lista "${dir##*/cloudinit-}" ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"} && continue
+            [[ -d "$dir" ]] && rm -rf "$dir" && echo "  - ficheros cloud-init '$dir' eliminados" >&2
+        done
         for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
             en_lista "$dominio" ${ajenos[@]+"${ajenos[@]}"} && continue
             maquinas+=( "${dominio#"${PREFIJO_DOMINIO}-"}" )

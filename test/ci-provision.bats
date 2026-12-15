@@ -1333,6 +1333,26 @@ PY
     [ ! -e "$SILO/server1.qcow2" ] && [ ! -e "$SILO/server3.qcow2" ]
 }
 
+@test "si falla un nodo del clúster y al deshacer no se elimina otro, la orden propuesta deja el silo limpio" {
+    MOCK_VIRT_INSTALL_FALLA_EN=4 MOCK_UNDEFINE_FALLA_DE="${USUARIO}-server1" run bash "$SCRIPT" --gluster-cluster </dev/null
+    assert_failure
+    assert_output --partial "dominio '${USUARIO}-server1': no se ha podido eliminar"
+    assert_output --partial "Se conservan los discos y los ficheros cloud-init de esta ejecución"
+    assert_output --partial "$SCRIPT --eliminar server1 server2 server3"
+    # server1 sigue definida con sus discos y su cloud-init
+    [[ -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [[ -e "$SILO/server1.qcow2" && -d "$SILO/cloudinit-${USUARIO}-server1" ]]
+    # La base se conserva; su cloud-init, que ya no usa nadie, no
+    [ -e "$SILO/gluster-base.qcow2" ]
+    [ -z "$(compgen -G "$SILO/cloudinit-*gluster-base*")" ]
+    # La orden propuesta elimina el resto: solo queda la base
+    run bash "$SCRIPT" --eliminar --si server1 server2 server3 </dev/null
+    assert_success
+    [[ ! -d "$MOCK_STATE/dominios/${USUARIO}-server1" ]]
+    [ -z "$(compgen -G "$SILO/server*")" ]
+    [ -z "$(compgen -G "$SILO/cloudinit-*")" ]
+}
+
 @test "si cloud-init no termina pero el agente ya da la IP, el aviso y el resumen la muestran" {
     MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" server1
     assert_success
