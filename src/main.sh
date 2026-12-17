@@ -20,7 +20,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.6"
+VERSION="3.1.7"
 
 ########################################
 # Configuración general
@@ -251,17 +251,29 @@ revertir_cambios() {
         elif (( rc != 0 )); then
             continue
         fi
-        if virsh undefine "$dominio" --snapshots-metadata >/dev/null 2>&1; then
+        # Sin $(…): la orden la lanza el propio script, que es quien tiene
+        # las señales atrapadas mientras deshace
+        if undefine_dominio "$dominio" >/dev/null; then
             echo "  - dominio '$dominio' eliminado" >&2
         else
-            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: virsh undefine $dominio --snapshots-metadata" >&2
+            # Sigue definida y apuntando a sus discos: se conservan con ella
+            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: $(orden_undefine "$dominio")" >&2
+            cortado=true
         fi
     done
 
     if $cortado; then
-        # Sin saber en qué estado ha quedado la máquina, no se borran discos que
-        # podría estar usando. --eliminar lo comprueba todo y lo elimina.
-        local maquinas=()
+        # Sin saber en qué estado ha quedado la máquina, o si sigue definida, no
+        # se borran discos que podría estar usando. --eliminar lo comprueba todo
+        # y lo elimina.
+        local maquinas=() dir
+        # Salvo el cloud-init de una máquina que el script ya eliminó a
+        # propósito (la de la imagen base del clúster): no lo usa nadie, y
+        # --eliminar no la nombraría
+        for dir in ${DIRS_CREADOS[@]+"${DIRS_CREADOS[@]}"}; do
+            en_lista "${dir##*/cloudinit-}" ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"} && continue
+            [[ -d "$dir" ]] && rm -rf "$dir" && echo "  - ficheros cloud-init '$dir' eliminados" >&2
+        done
         for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
             en_lista "$dominio" ${ajenos[@]+"${ajenos[@]}"} && continue
             maquinas+=( "${dominio#"${PREFIJO_DOMINIO}-"}" )

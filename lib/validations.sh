@@ -431,7 +431,7 @@ orden_eliminar() {   # DOMINIO
     elif [[ "$1" == ?*-?* ]]; then
         echo "$0 --prefijo ${1%%-*} --eliminar ${1#*-}"
     else
-        echo "virsh destroy $1; virsh undefine $1 --snapshots-metadata"
+        echo "virsh destroy $1; $(orden_undefine "$1")"
     fi
 }
 
@@ -529,7 +529,8 @@ también a '$vm', ninguna de las dos funcionará bien. Elimina antes esa máquin
 de tu silo. Si es una máquina tuya hecha a mano, búscala, elimínala y repite la orden:
   ${orden}--listar
   ${orden}--eliminar MAQUINA [MAQUINA...]
-Si no sale ahí, búscala con: virsh list --all (y elimínala con virsh destroy y virsh undefine).
+Si no sale ahí, búscala con virsh list --all y elimínala con:
+  virsh destroy NOMBRE; $(orden_undefine NOMBRE)
 Si no es tuya o no estás seguro, avisa a tu profesor."
         fi
         error 42 "Algo responde ya en la IP '$ip' (otra máquina de tu red virtual, o creada a mano).
@@ -675,7 +676,7 @@ Lo más probable es que falte (o se haya movido) la imagen de la que se hizo la 
 # Copia de la imagen cloud en el directorio compartido de los profesores, si
 # la han dejado allí (evita que cada alumno descargue cientos de MB)
 imagen_compartida() {
-    local f="$DIR_COMPARTIDO/$(basename "$BASE_IMG")"
+    local f="$DIR_COMPARTIDO/${BASE_IMG##*/}"
     if [[ -r "$f" ]]; then printf '%s' "$f"; fi
 }
 

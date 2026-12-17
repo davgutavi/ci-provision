@@ -434,7 +434,7 @@ orden_eliminar() {   # DOMINIO
     elif [[ "$1" == ?*-?* ]]; then
         echo "$0 --prefijo ${1%%-*} --eliminar ${1#*-}"
     else
-        echo "virsh destroy $1; virsh undefine $1 --snapshots-metadata"
+        echo "virsh destroy $1; $(orden_undefine "$1")"
     fi
 }
 
@@ -532,7 +532,8 @@ también a '$vm', ninguna de las dos funcionará bien. Elimina antes esa máquin
 de tu silo. Si es una máquina tuya hecha a mano, búscala, elimínala y repite la orden:
   ${orden}--listar
   ${orden}--eliminar MAQUINA [MAQUINA...]
-Si no sale ahí, búscala con: virsh list --all (y elimínala con virsh destroy y virsh undefine).
+Si no sale ahí, búscala con virsh list --all y elimínala con:
+  virsh destroy NOMBRE; $(orden_undefine NOMBRE)
 Si no es tuya o no estás seguro, avisa a tu profesor."
         fi
         error 42 "Algo responde ya en la IP '$ip' (otra máquina de tu red virtual, o creada a mano).
@@ -678,7 +679,7 @@ Lo más probable es que falte (o se haya movido) la imagen de la que se hizo la 
 # Copia de la imagen cloud en el directorio compartido de los profesores, si
 # la han dejado allí (evita que cada alumno descargue cientos de MB)
 imagen_compartida() {
-    local f="$DIR_COMPARTIDO/$(basename "$BASE_IMG")"
+    local f="$DIR_COMPARTIDO/${BASE_IMG##*/}"
     if [[ -r "$f" ]]; then printf '%s' "$f"; fi
 }
 
@@ -1109,6 +1110,18 @@ Error de libvirt: ${err%%$'\n'*}}
 Vuelve a intentarlo dentro de un momento; si sigue fallando, avisa a tu profesor."
 }
 
+# Elimina la definición de una máquina con todo lo que libvirt guarda de ella:
+# sus instantáneas, su estado guardado (virsh managedsave) y sus puntos de
+# control. Sin las dos últimas opciones, libvirt se niega a eliminarla.
+undefine_dominio() {   # DOMINIO
+    virsh undefine "$1" --snapshots-metadata --managed-save --checkpoints-metadata
+}
+
+# La misma orden, para escribirla en un mensaje
+orden_undefine() {   # DOMINIO
+    echo "virsh undefine $1 --snapshots-metadata --managed-save --checkpoints-metadata"
+}
+
 # ¿Usa este fichero como disco alguna máquina vecina? Devuelve su nombre.
 dominio_que_usa_disco() {   # FICHERO
     local d="${DISCO_USADO_POR[$1]:-}"
@@ -1349,8 +1362,9 @@ comprobar_conflictos() {   # [solo-detectar]
             if ! dominio_en_silo "$d"; then
                 local remedio="Elige otro nombre de máquina, u otro --prefijo."
                 if $EXAMEN; then
-                    remedio="Si la hiciste tú a mano y no la necesitas, elimínala tú (virsh destroy y virsh undefine) y repite
-la orden. Si no es tuya o no estás seguro, avisa a tu profesor."
+                    remedio="Si la hiciste tú a mano y no la necesitas, elimínala tú y repite la orden:
+  virsh destroy $d; $(orden_undefine "$d")
+Si no es tuya o no estás seguro, avisa a tu profesor."
                 fi
                 error 21 "Ya existe una máquina llamada '$d', pero sus discos no están en tu silo:
 no la ha creado este script para ti (puede ser de otro usuario del servidor), así que no se toca.
@@ -1403,7 +1417,7 @@ $remedio"
         msg+=$'\n\n'"El script siempre crea máquinas y discos nuevos. Tienes estas opciones:"
         msg+=$'\n'"  a) Eliminarlos tú:"
         for d in ${dominios[@]+"${dominios[@]}"}; do
-            msg+=$'\n'"       virsh destroy $d; virsh undefine $d --snapshots-metadata"
+            msg+=$'\n'"       virsh destroy $d; $(orden_undefine "$d")"
         done
         if (( ${#dominios[@]} > 0 )); then
             msg+=$'\n'"       (si la máquina ya está apagada, 'virsh destroy' dará un error; es normal)"
@@ -1451,9 +1465,9 @@ $remedio"
 
     for d in ${dominios[@]+"${dominios[@]}"}; do
         virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! virsh undefine "$d" --snapshots-metadata >/dev/null 2>&1; then
+        if ! undefine_dominio "$d" >/dev/null; then
             error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
-  virsh destroy $d; virsh undefine $d --snapshots-metadata"
+  virsh destroy $d; $(orden_undefine "$d")"
         fi
         echo "  ✔ dominio $d eliminado"
     done
@@ -2375,18 +2389,18 @@ La máquina se conserva para que puedas examinarla:
   $acceso
   y dentro: cloud-init status --long
 Cuando termines, ${repetir}, o elimínala tú:
-  virsh destroy $vm; virsh undefine $vm --snapshots-metadata; rm $disco"
+  virsh destroy $vm; $(orden_undefine "$vm"); rm $disco"
     fi
 
     echo "→ Apagando '$vm'…"
     if ! apagar_maquina "$vm"; then
         error 70 "La máquina '$vm' no se ha apagado en ${SHUTDOWN_TIMEOUT}s.
 Se deshace lo creado en esta ejecución. Comprueba la carga del servidor (virsh list --all, uptime)
-y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; virsh undefine $vm --snapshots-metadata"
+y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_undefine "$vm")"
     fi
 
     # El dominio sobra: el disco se queda como respaldo de las copias
-    virsh undefine "$vm" --snapshots-metadata >/dev/null
+    undefine_dominio "$vm" >/dev/null
     quitar_dominio_creado "$vm"
     # A partir de aquí la base ya vale: si falla lo siguiente, se conserva
     quitar_disco_creado "$disco"
@@ -2973,9 +2987,9 @@ ejecutar_eliminacion() {
     local d f x
     for d in ${ELIM_DOMINIOS[@]+"${ELIM_DOMINIOS[@]}"}; do
         virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! virsh undefine "$d" --snapshots-metadata >/dev/null 2>&1; then
+        if ! undefine_dominio "$d" >/dev/null; then
             error 22 "No se ha podido eliminar la máquina '$d'. Inténtalo a mano:
-  virsh destroy $d; virsh undefine $d --snapshots-metadata"
+  virsh destroy $d; $(orden_undefine "$d")"
         fi
         echo "  ✔ máquina $d eliminada"
     done
@@ -3470,7 +3484,7 @@ asistente_eliminar() {
 # Enseña el comando equivalente, pide confirmación y lo ejecuta en un proceso
 # aparte (este mismo script con esos argumentos). Con --directo no pregunta.
 ejecutar_asistente() {   # [--directo] ARGUMENTO...
-    local directo=false mostrar a prev="" rc=0 pausa
+    local directo=false mostrar a prev="" rc=0
     if [[ "${1:-}" == "--directo" ]]; then
         directo=true
         shift
@@ -3521,7 +3535,7 @@ ejecutar_asistente() {   # [--directo] ARGUMENTO...
     if (( rc != 0 )); then
         echo "(el comando ha terminado con el código $rc)"
     fi
-    read -r -p "Pulsa Enter para volver al menú… " pausa || true
+    read -r -p "Pulsa Enter para volver al menú… " _ || true
 }
 
 
@@ -3544,7 +3558,7 @@ export LC_ALL=C
 # siempre; solo para desarrollo se puede cambiar con CI_PROVISION_LIBVIRT_URI.
 export LIBVIRT_DEFAULT_URI="${CI_PROVISION_LIBVIRT_URI:-qemu:///system}"
 
-VERSION="3.1.6"
+VERSION="3.1.7"
 
 ########################################
 # Configuración general
@@ -3767,17 +3781,29 @@ revertir_cambios() {
         elif (( rc != 0 )); then
             continue
         fi
-        if virsh undefine "$dominio" --snapshots-metadata >/dev/null 2>&1; then
+        # Sin $(…): la orden la lanza el propio script, que es quien tiene
+        # las señales atrapadas mientras deshace
+        if undefine_dominio "$dominio" >/dev/null; then
             echo "  - dominio '$dominio' eliminado" >&2
         else
-            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: virsh undefine $dominio --snapshots-metadata" >&2
+            # Sigue definida y apuntando a sus discos: se conservan con ella
+            echo "  - dominio '$dominio': no se ha podido eliminar. Hazlo tú: $(orden_undefine "$dominio")" >&2
+            cortado=true
         fi
     done
 
     if $cortado; then
-        # Sin saber en qué estado ha quedado la máquina, no se borran discos que
-        # podría estar usando. --eliminar lo comprueba todo y lo elimina.
-        local maquinas=()
+        # Sin saber en qué estado ha quedado la máquina, o si sigue definida, no
+        # se borran discos que podría estar usando. --eliminar lo comprueba todo
+        # y lo elimina.
+        local maquinas=() dir
+        # Salvo el cloud-init de una máquina que el script ya eliminó a
+        # propósito (la de la imagen base del clúster): no lo usa nadie, y
+        # --eliminar no la nombraría
+        for dir in ${DIRS_CREADOS[@]+"${DIRS_CREADOS[@]}"}; do
+            en_lista "${dir##*/cloudinit-}" ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"} && continue
+            [[ -d "$dir" ]] && rm -rf "$dir" && echo "  - ficheros cloud-init '$dir' eliminados" >&2
+        done
         for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
             en_lista "$dominio" ${ajenos[@]+"${ajenos[@]}"} && continue
             maquinas+=( "${dominio#"${PREFIJO_DOMINIO}-"}" )

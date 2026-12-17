@@ -366,7 +366,7 @@ asistente_eliminar() {
 # Enseña el comando equivalente, pide confirmación y lo ejecuta en un proceso
 # aparte (este mismo script con esos argumentos). Con --directo no pregunta.
 ejecutar_asistente() {   # [--directo] ARGUMENTO...
-    local directo=false mostrar a prev="" rc=0 pausa
+    local directo=false mostrar a prev="" rc=0
     if [[ "${1:-}" == "--directo" ]]; then
         directo=true
         shift
@@ -417,5 +417,5 @@ ejecutar_asistente() {   # [--directo] ARGUMENTO...
     if (( rc != 0 )); then
         echo "(el comando ha terminado con el código $rc)"
     fi
-    read -r -p "Pulsa Enter para volver al menú… " pausa || true
+    read -r -p "Pulsa Enter para volver al menú… " _ || true
 }

@@ -174,7 +174,7 @@ ip_del_resumen() {
 elimina_maquina() {
     local maq="$1" u
     virsh destroy  "${USUARIO}-${maq}" >/dev/null 2>&1
-    virsh undefine "${USUARIO}-${maq}" --snapshots-metadata >/dev/null 2>&1
+    virsh undefine "${USUARIO}-${maq}" --snapshots-metadata --managed-save --checkpoints-metadata >/dev/null 2>&1
     rm -f "$SILO/${maq}.qcow2"
     for u in vdb vdc vdd vde vdf vdg vdh; do rm -f "$SILO/${maq}-${u}.qcow2"; done
     rm -rf "$SILO/cloudinit-${USUARIO}-${maq}" "$SILO/cloudinit-${USUARIO}-${maq}.dry-run" "$SILO/cloudinit-${USUARIO}-${maq}.apartado"
@@ -466,10 +466,12 @@ fase_b() {
     [[ $rc == 0 ]] && ok "--dry-run --eliminar-todo termina con código 0" || ko "--dry-run --eliminar-todo: código $rc"
     comprueba "y no ha eliminado pruebas1" virsh dominfo "${USUARIO}-pruebas1"
     if [[ -z "${CONSERVAR:-}" ]]; then
+        # pruebas1, con su estado guardado en disco (virsh managedsave)
+        comprueba "virsh managedsave de pruebas1" virsh managedsave "${USUARIO}-pruebas1"
         salida="$(ejecutar_script --eliminar pruebas1 pruebasgluster pruebasub 2>&1)"; rc=$?
         echo "$salida" >> "$LOG"
         [[ $rc == 0 ]] && ok "--eliminar pruebas1 pruebasgluster pruebasub termina con código 0" || ko "--eliminar: código $rc"
-        comprueba "pruebas1 eliminada" bash -c "! virsh dominfo ${USUARIO}-pruebas1 >/dev/null 2>&1"
+        comprueba "pruebas1 eliminada (con su estado guardado)" bash -c "! virsh dominfo ${USUARIO}-pruebas1 >/dev/null 2>&1"
         comprueba "sus discos, pruebasgluster.qcow2 y pruebasub.qcow2 eliminados" bash -c "! ls $SILO/pruebas1*.qcow2 $SILO/pruebasgluster.qcow2 $SILO/pruebasub.qcow2 >/dev/null 2>&1"
         comprueba "las imágenes cloud siguen ahí" bash -c "[ -f '$SILO/$NOBLE' ] && [ -f '$SILO/debian12.qcow2' ]"
         comprueba "sus ficheros cloud-init eliminados" bash -c "[ ! -d $SILO/cloudinit-${USUARIO}-pruebas1 ]"
