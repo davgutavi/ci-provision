@@ -17,6 +17,8 @@ Todas las máquinas que crea tienen:
 - Usuario `root` con contraseña `s1st3mas`, **solo para la consola**.
 - Consola gráfica activa (`virt-viewer`).
 - `qemu-guest-agent` instalado y zona horaria `Europe/Madrid`.
+- Sin actualizaciones automáticas: la máquina no se actualiza sola. Antes de
+  instalar algo, ejecuta `sudo apt update`.
 
 ### ✔ Funcionalidades opcionales
 - `--imagen debian12`: parte de Debian 12 en lugar de Ubuntu 24.04 (la máquina del boletín 1).
@@ -333,7 +335,8 @@ conectados como `vdb`..`vdg`. Queda lista para todo el resto del bloque:
   en cuanto el script termina, encendida o apagada;
 - `root` tiene la contraseña `s1st3mas` en la consola, que es la que te pedirá la
   máquina si arranca en **modo de emergencia** (epígrafe 2.3);
-- `apt` funciona, para instalar lo que pidan los ejercicios (por ejemplo, `lvm2`).
+- `apt` funciona, para instalar lo que pidan los ejercicios (por ejemplo, `lvm2`):
+  ejecuta antes `sudo apt update`, porque la máquina no se actualiza sola.
 
 ### **Si `server1` ya existía y quieres rehacerla desde cero**
 

@@ -127,6 +127,12 @@ bash tools/pruebas-servidor.sh todas
   `glusterd`, ningún par en el clúster y Podman solo en `server4`); se cambia
   algo, se revierte la instantánea y se comprueba que vuelven al estado inicial.
 
+En SERVER1 con DHCP (B) y en los nodos (C y D) se comprueba además que la
+máquina no se actualiza sola: `apt-config` con `Unattended-Upgrade` a `0`, los
+dos temporizadores de apt desactivados y parados y ningún arranque de
+`unattended-upgrade` en su registro; en los nodos, también `glusterd` sin
+límite de reinicios (`StartLimitIntervalUSec` a `0`).
+
 Para entrar en las máquinas, las fases B, C y D usan una **clave de usar y tirar**:
 la batería la genera al empezar (en `~/.ci-provision-pruebas.XXXXXX`, sin frase
 de paso), se la da a las máquinas con `CI_PROVISION_PUBKEY` y la borra al
@@ -189,6 +195,23 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   discos y, al revertirla, el nodo queda apagado y como recién creado; con la
   ISO fallaría al revertirla. Un nodo en el que cloud-init informó de errores
   la recibe igual, y el resumen lo marca.
+- Ninguna máquina se actualiza sola, y en las de GlusterFS `glusterd` no tiene
+  límite de reinicios (`yaml_ficheros_sin_actualizaciones` y `yaml_runcmd`,
+  cloudinit.sh). Con las actualizaciones automáticas, `unattended-upgrades`
+  actualiza en muchas tandas a una hora al azar, `needrestart` reinicia
+  `glusterd` en cada una que toca sus bibliotecas, y la unidad de Ubuntu
+  (`StartLimitBurst=6` en una hora) lo deja en `failed` al séptimo arranque:
+  el clúster deja de funcionar (pasó en los servidores, 16-dic-2026). Por eso
+  van en todos los user-data el fichero de apt
+  `99ci-provision-sin-actualizaciones` (se lee después de `20auto-upgrades`) y,
+  como primera orden de `runcmd`, `systemctl disable --now` de los dos
+  temporizadores; y en la base y los nodos, el drop-in
+  `glusterd.service.d/ci-provision-sin-limite.conf` y `systemctl daemon-reload`
+  como segunda orden (sin el reinicio final, con `--no-wait`, systemd no lo
+  leería). En los nodos van aunque la base ya los lleve, porque con `--base`
+  la base puede ser de una versión anterior. No se desinstala ni se enmascara
+  nada. En YAML una segunda clave `write_files` sustituiría a la primera: en
+  los nodos, estos ficheros van en la misma lista que `/etc/hosts`.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
 - Lo que decide qué se borra falla en cerrado: si `virsh list --all`, las

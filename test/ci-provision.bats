@@ -565,6 +565,75 @@ qinfo() {
     refute grep -q "chpasswd" "$SILO/cloudinit-${USUARIO}-gluster-base/cip-user.yaml"
 }
 
+# Comprueba en un user-data que la máquina no se actualiza sola: el fichero de
+# apt en la única lista write_files y, como primera orden de runcmd, los dos
+# temporizadores desactivados. Con 'gluster', además, glusterd sin límite de
+# reinicios (drop-in y daemon-reload como segunda orden); sin él, nada de eso.
+comprobar_sin_actualizaciones() {   # USER_DATA [gluster]
+    local u="$1" gluster="${2:-}"
+    [ "$(grep -c '^write_files:' "$u")" -eq 1 ]
+    [ "$(grep -x -A4 -F '  - path: /etc/apt/apt.conf.d/99ci-provision-sin-actualizaciones' "$u")" = '  - path: /etc/apt/apt.conf.d/99ci-provision-sin-actualizaciones
+    content: |
+      APT::Periodic::Enable "0";
+      APT::Periodic::Update-Package-Lists "0";
+      APT::Periodic::Unattended-Upgrade "0";' ]
+    [ "$(sed -n '/^runcmd:/{n;p;q;}' "$u")" = "  - systemctl disable --now apt-daily.timer apt-daily-upgrade.timer" ]
+    [ "$(grep -c 'apt-daily' "$u")" -eq 1 ]
+    # No se desinstala ni se enmascara nada
+    refute grep -q -E 'purge|remove|mask' "$u"
+    if [ "$gluster" = gluster ]; then
+        [ "$(grep -x -A3 -F '  - path: /etc/systemd/system/glusterd.service.d/ci-provision-sin-limite.conf' "$u")" = '  - path: /etc/systemd/system/glusterd.service.d/ci-provision-sin-limite.conf
+    content: |
+      [Unit]
+      StartLimitIntervalSec=0' ]
+        [ "$(sed -n '/^runcmd:/{n;n;p;q;}' "$u")" = "  - systemctl daemon-reload" ]
+    else
+        refute grep -q 'glusterd.service.d' "$u"
+        refute grep -q 'daemon-reload' "$u"
+    fi
+}
+
+@test "máquina suelta (Ubuntu, Debian y --dry-run): no se actualiza sola y no toca glusterd" {
+    run bash "$SCRIPT" server1
+    assert_success
+    comprobar_sin_actualizaciones "$SILO/cloudinit-${USUARIO}-server1/cip-user.yaml"
+    run bash "$SCRIPT" --imagen debian12 server2
+    assert_success
+    comprobar_sin_actualizaciones "$SILO/cloudinit-${USUARIO}-server2/cip-user.yaml"
+    run bash "$SCRIPT" --dry-run server3
+    assert_success
+    comprobar_sin_actualizaciones "$SILO/cloudinit-${USUARIO}-server3.dry-run/cip-user.yaml"
+}
+
+@test "--glusterfs: la imagen no se actualiza sola y glusterd no tiene límite de reinicios" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    comprobar_sin_actualizaciones "$SILO/cloudinit-${USUARIO}-gluster-base/cip-user.yaml" gluster
+}
+
+@test "clúster: la base y los nodos no se actualizan solos y glusterd no tiene límite; /etc/hosts sigue en write_files" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    local n u
+    for n in gluster-base server1 server2 server3 server4; do
+        comprobar_sin_actualizaciones "$SILO/cloudinit-${USUARIO}-$n/cip-user.yaml" gluster
+    done
+    # En los nodos, /etc/hosts y los dos ficheros nuevos van en la misma lista
+    u="$SILO/cloudinit-${USUARIO}-server2/cip-user.yaml"
+    [ "$(sed -n '/^write_files:/,/^[a-z]/p' "$u" | grep -c '^  - path: ')" -eq 3 ]
+    sed -n '/^write_files:/,/^[a-z]/p' "$u" | grep -qx '  - path: /etc/hosts'
+    sed -n '/^write_files:/,/^[a-z]/p' "$u" | grep -qx '      192.168.7.11 server2'
+}
+
+@test "--examen-glusterfs: los cuatro nodos, también el de Podman, no se actualizan solos y glusterd no tiene límite" {
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    local n
+    for n in gluster-base server1 server2 server3 server4; do
+        comprobar_sin_actualizaciones "$SILO/cloudinit-${USUARIO}-$n/cip-user.yaml" gluster
+    done
+}
+
 @test "ubuntu-base: no se admite en una máquina suelta, y si no está, error 39" {
     run bash "$SCRIPT" --dry-run --imagen ubuntu-base server1
     assert_failure 10

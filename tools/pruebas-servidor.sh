@@ -124,6 +124,22 @@ en_vm_es() {
 # está su CD-ROM), pero el resultado de aquella ejecución queda en result.json.
 CI_SIN_ERRORES='sudo python3 -c "import json; r = json.load(open(\"/var/lib/cloud/data/result.json\"))[\"v1\"]; print(len(r.get(\"errors\") or []) + len(r.get(\"recoverable_errors\") or {}))"'
 
+# La máquina no se actualiza sola (fichero de apt y temporizadores) y
+# unattended-upgrade no ha llegado a ejecutarse; con 'gluster', además, glusterd
+# sin límite de reinicios en la unidad cargada
+sin_actualizaciones() {   # IP PREFIJO_DESCRIPCION [gluster]
+    local ip="$1" p="$2"
+    en_vm_es "$ip" "${p}apt: Unattended-Upgrade a 0" 'APT::Periodic::Unattended-Upgrade "0";' \
+        "apt-config dump | grep '^APT::Periodic::Unattended-Upgrade '"
+    en_vm_es "$ip" "${p}temporizadores de apt desactivados y parados" "disabled/inactive disabled/inactive" \
+        "for t in apt-daily.timer apt-daily-upgrade.timer; do echo \"\$(systemctl is-enabled \$t)/\$(systemctl is-active \$t)\"; done | tr '\n' ' ' | sed 's/ \$//'"
+    en_vm_es "$ip" "${p}unattended-upgrade no se ha ejecutado" "0" \
+        "sudo cat /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | grep -c 'Starting unattended upgrades script'"
+    if [[ "${3:-}" == gluster ]]; then
+        en_vm_es "$ip" "${p}glusterd sin límite de reinicios" "0" "systemctl show glusterd -p StartLimitIntervalUSec --value"
+    fi
+}
+
 # Comprueba que la contraseña de root es s1st3mas (sin mostrar nada de shadow)
 ROOT_ES_S1ST3MAS="perl -e '\$h=(getpwnam(q(root)))[1]; print crypt(q(s1st3mas),\$h) eq \$h ? qq(si) : qq(no)'"
 
@@ -341,6 +357,7 @@ fase_b() {
         en_vm_es "$ip" "root tiene contraseña de consola"    "P"              "sudo passwd -S root | awk '{print \$2}'"
         en_vm_es "$ip" "la contraseña de root es s1st3mas"   "si"             "sudo $ROOT_ES_S1ST3MAS"
         en_vm_es "$ip" "sudo sin contraseña"             "root"          sudo id -un
+        sin_actualizaciones "$ip" ""
     fi
 
     # Instantánea en caliente: es el caso del apartado B.6 del manual
@@ -564,6 +581,7 @@ fase_c() {
             "for n in server1 server2 server3 server4; do getent hosts \$n | awk 'NR==1 {print \$1}'; done | tr '\n' ' ' | sed 's/ \$//'"
         en_vm_es "$ip" "glusterd habilitado"         "enabled"      systemctl is-enabled glusterd
         en_vm_es "$ip" "glusterd en ejecución"       "active"       systemctl is-active glusterd
+        sin_actualizaciones "$ip" "" gluster
         en_vm_es "$ip" "cliente de Gluster (mount.glusterfs)" "si"  "test -x /sbin/mount.glusterfs && echo si"
         en_vm_es "$ip" "1 vCPU"                      "1"            nproc
         en_vm_es "$ip" "zona horaria Europe/Madrid"  "Europe/Madrid" timedatectl show -p Timezone --value
@@ -753,6 +771,7 @@ fase_d() {
             # Recién arrancado el nodo, glusterd puede estar aún arrancando
             # ("activating"): se le da hasta un minuto
             en_vm_es "$ip" "$h ($1): glusterd en ejecución"       "active"   "for i in \$(seq 1 30); do [ \"\$(systemctl is-active glusterd)\" = activating ] || break; sleep 2; done; systemctl is-active glusterd"
+            sin_actualizaciones "$ip" "$h ($1): " gluster
             en_vm_es "$ip" "$h ($1): sin TSP (ningún par)"        "Number of Peers: 0" "sudo gluster peer status"
             en_vm_es "$ip" "$h ($1): /etc/hosts con los 4 nodos"  "4"        "grep -cE '^${GW%.*}\.[0-9]+ server[1-4]\$' /etc/hosts"
             en_vm_es "$ip" "$h ($1): zona horaria"                "Europe/Madrid" "timedatectl show -p Timezone --value"

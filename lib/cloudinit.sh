@@ -182,6 +182,34 @@ yaml_usuarios() {
     fi
 }
 
+# Elementos de write_files para que la máquina no se actualice sola y, con
+# GlusterFS, para que glusterd no se quede parado.
+#
+# Las actualizaciones automáticas (unattended-upgrades) llegan a una hora al
+# azar y van en muchas tandas; needrestart reinicia glusterd en cada una que
+# toca sus bibliotecas, y la unidad de Ubuntu lo deja en 'failed' al séptimo
+# arranque en una hora (StartLimitBurst=6). El fichero de apt se llama 99… para
+# leerse después de 20auto-upgrades y mandar sobre él. No se desinstala ni se
+# enmascara nada: el alumno puede actualizar a mano.
+#
+# Va en todos los modos, también en los nodos aunque la base ya lo lleve: con
+# --base, la base puede venir de una versión anterior. Solo se imprimen los
+# elementos: la clave write_files la pone quien llama, porque en YAML una
+# segunda clave sustituiría a la primera.
+yaml_ficheros_sin_actualizaciones() {   # MODO
+    echo "  - path: /etc/apt/apt.conf.d/99ci-provision-sin-actualizaciones"
+    echo "    content: |"
+    echo '      APT::Periodic::Enable "0";'
+    echo '      APT::Periodic::Update-Package-Lists "0";'
+    echo '      APT::Periodic::Unattended-Upgrade "0";'
+    if [[ "$1" != normal ]]; then
+        echo "  - path: /etc/systemd/system/glusterd.service.d/ci-provision-sin-limite.conf"
+        echo "    content: |"
+        echo "      [Unit]"
+        echo "      StartLimitIntervalSec=0"
+    fi
+}
+
 # Paquetes y, en los nodos, /etc/hosts y discos xfs
 yaml_paquetes_y_ficheros() {   # MODO HOSTNAME
     local modo="$1" host="$2" i
@@ -196,6 +224,8 @@ yaml_paquetes_y_ficheros() {   # MODO HOSTNAME
                 # sus discos en xfs en el primer arranque
                 echo "  - xfsprogs"
             fi
+            echo "write_files:"
+            yaml_ficheros_sin_actualizaciones "$modo"
             ;;
         nodo)
             if $EXAMEN && [[ "$host" == "$NODO_PODMAN" ]]; then
@@ -225,6 +255,7 @@ yaml_paquetes_y_ficheros() {   # MODO HOSTNAME
             echo "      ::1 localhost ip6-localhost ip6-loopback"
             echo "      ff02::1 ip6-allnodes"
             echo "      ff02::2 ip6-allrouters"
+            yaml_ficheros_sin_actualizaciones "$modo"
 
             # Discos vdb, vdc y vdd formateados en xfs. Deben estar
             # conectados desde el primer arranque: por eso se pasan a
@@ -246,6 +277,15 @@ yaml_paquetes_y_ficheros() {   # MODO HOSTNAME
 yaml_runcmd() {   # MODO
     local modo="$1" i
     echo "runcmd:"
+    # Lo primero, parar los temporizadores de las actualizaciones automáticas.
+    # No hay carrera en el primer arranque: write_files va antes que los
+    # temporizadores, y cloud-final lleva Before=apt-daily.service
+    echo "  - systemctl disable --now apt-daily.timer apt-daily-upgrade.timer"
+    if [[ "$modo" != normal ]]; then
+        # Para que systemd lea ya el drop-in de glusterd: sin el reinicio final
+        # (--no-wait), o si el paquete ya estaba instalado, no lo leería
+        echo "  - systemctl daemon-reload"
+    fi
     if [[ "$modo" == "nodo" ]]; then
         echo "  - mkdir -p ${CLUSTER_MONTAJES[*]}"
         for i in "${!CLUSTER_MONTAJES[@]}"; do
