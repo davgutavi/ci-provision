@@ -124,17 +124,23 @@ en_vm_es() {
 # está su CD-ROM), pero el resultado de aquella ejecución queda en result.json.
 CI_SIN_ERRORES='sudo python3 -c "import json; r = json.load(open(\"/var/lib/cloud/data/result.json\"))[\"v1\"]; print(len(r.get(\"errors\") or []) + len(r.get(\"recoverable_errors\") or {}))"'
 
-# La máquina no se actualiza sola (fichero de apt y temporizadores) y
-# unattended-upgrade no ha llegado a ejecutarse; con 'gluster', además, glusterd
-# sin límite de reinicios en la unidad cargada
+# La máquina no se actualiza sola (fichero de apt y temporizadores),
+# unattended-upgrade no ha llegado a ejecutarse y está el drop-in que quita el
+# límite de reinicios de glusterd; con 'gluster', además, la unidad cargada de
+# glusterd lo tiene en cuenta. Recién creada la máquina, el temporizador de
+# unattended-upgrade aún no habría saltado: lo que prueba el cambio son los
+# temporizadores desactivados.
 sin_actualizaciones() {   # IP PREFIJO_DESCRIPCION [gluster]
     local ip="$1" p="$2"
     en_vm_es "$ip" "${p}apt: Unattended-Upgrade a 0" 'APT::Periodic::Unattended-Upgrade "0";' \
         "apt-config dump | grep '^APT::Periodic::Unattended-Upgrade '"
     en_vm_es "$ip" "${p}temporizadores de apt desactivados y parados" "disabled/inactive disabled/inactive" \
         "for t in apt-daily.timer apt-daily-upgrade.timer; do echo \"\$(systemctl is-enabled \$t)/\$(systemctl is-active \$t)\"; done | tr '\n' ' ' | sed 's/ \$//'"
+    # Sin sudo no se puede leer el registro: se dice, en vez de contar 0
     en_vm_es "$ip" "${p}unattended-upgrade no se ha ejecutado" "0" \
-        "sudo cat /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | grep -c 'Starting unattended upgrades script'"
+        "if sudo -n true 2>/dev/null; then sudo -n cat /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | grep -c 'Starting unattended upgrades script'; else echo sin-sudo; fi"
+    en_vm_es "$ip" "${p}drop-in de glusterd sin límite de reinicios" "[Unit] StartLimitIntervalSec=0" \
+        "cat /etc/systemd/system/glusterd.service.d/ci-provision-sin-limite.conf | tr '\n' ' ' | sed 's/ \$//'"
     if [[ "${3:-}" == gluster ]]; then
         en_vm_es "$ip" "${p}glusterd sin límite de reinicios" "0" "systemctl show glusterd -p StartLimitIntervalUSec --value"
     fi
@@ -441,6 +447,7 @@ fase_b() {
         en_vm_es "$ip" "sshd: SSH por contraseña activado" "passwordauthentication yes" "sudo sshd -T | grep -i '^passwordauthentication'"
         en_vm_es "$ip" "administrador con contraseña"      "con-contraseña" "sudo passwd -S administrador | awk '{print (\$2==\"P\")?\"con-contraseña\":\"sin-contraseña\"}'"
         en_vm_es "$ip" "root sin contraseña (--no-root)"   "sin-contraseña" "sudo passwd -S root | awk '{print (\$2==\"P\")?\"con-contraseña\":\"sin-contraseña\"}'"
+        sin_actualizaciones "$ip" "Debian: "
         IP_B3="$ip"
     fi
 
@@ -646,6 +653,7 @@ fase_c() {
     en_vm_es "$ip" "server3: 3 montajes xfs en /gluster*" "3"            "mount -t xfs | grep -c ' /gluster[123] '"
     en_vm_es "$ip" "server3: vde..vdh sin formatear"      ""             "lsblk -no FSTYPE /dev/vde /dev/vdf /dev/vdg /dev/vdh | tr -d '\n '"
     en_vm_es "$ip" "server3: glusterd en ejecución"       "active"       systemctl is-active glusterd
+    sin_actualizaciones "$ip" "server3: " gluster
 
     # ---------- Limpieza ----------
     echo
