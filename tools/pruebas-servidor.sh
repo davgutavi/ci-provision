@@ -835,6 +835,24 @@ fase_d() {
     for i in 1 2 3 4; do virsh start "${PD}-server$i" >>"$LOG" 2>&1; done
     comprobar_nodos_examen "tras revertir"
 
+    # ---------- D4: repetir la orden y que la base nueva no llegue a estar lista ----------
+    # Con una espera de 20 s la base no termina: los nodos de antes tienen que
+    # seguir como estaban, con su instantánea, y la base anterior intacta
+    titulo "D4: --examen-glusterfs otra vez, con la base nueva sin terminar (espera de 20 s)"
+    local inodo_base
+    inodo_base="$(stat -c %i "$SILO/${PF}gluster-base.qcow2" 2>/dev/null)"
+    salida="$(CI_PROVISION_WAIT_TIMEOUT=20 ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
+    echo "$salida" >> "$LOG"
+    [[ $rc == 70 ]] && ok "termina con código 70 (la base no llega a estar lista)" || { ko "código $rc (se esperaba 70)"; echo "$salida" | tail -12 | sed 's/^/    | /'; }
+    grep -q "se eliminan cuando la base nueva esté lista" <<< "$salida" && ok "la lista avisa de que lo de antes se elimina con la base lista" || ko "la lista no avisa de cuándo se elimina"
+    grep -q "nada que existiera antes de ejecutar el script se ha tocado" <<< "$salida" && ok "el deshacer dice que no se ha tocado nada de antes" || ko "el deshacer no dice que no se ha tocado nada de antes"
+    for i in 1 2 3 4; do
+        comprueba "server$i: sigue, encendido y con la instantánea estado_inicial" bash -c "[ \"\$(virsh domstate ${PD}-server$i)\" = running ] && virsh snapshot-list --name ${PD}-server$i | grep -qx estado_inicial"
+    done
+    comprueba "la base anterior sigue intacta (el mismo fichero)" bash -c "[ \"\$(stat -c %i '$SILO/${PF}gluster-base.qcow2')\" = '$inodo_base' ]"
+    comprueba "no queda el disco provisional ni el dominio de la base" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ] && ! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
+    en_vm_es "${GW%.*}.$IPI" "server1 sigue respondiendo" "server1" hostname
+
     # ---------- Limpieza ----------
     echo
     if [[ -n "${CONSERVAR:-}" ]]; then

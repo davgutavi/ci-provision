@@ -126,6 +126,10 @@ bash tools/pruebas-servidor.sh todas
   arrancan y se comprueban por dentro (montajes, discos sin formatear,
   `glusterd`, ningún par en el clúster y Podman solo en `server4`); se cambia
   algo, se revierte la instantánea y se comprueba que vuelven al estado inicial.
+  Por último (D4), se repite la orden con una espera de 20 s, para que la base
+  nueva no llegue a estar lista: los nodos siguen encendidos y con su
+  instantánea, la base anterior es el mismo fichero y no queda el disco
+  provisional.
 
 En SERVER1 de Ubuntu y de Debian (B) y en los nodos (C y D, también los hechos
 con `--base`) se comprueba además que la máquina no se actualiza sola:
