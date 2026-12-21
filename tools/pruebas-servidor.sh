@@ -21,9 +21,10 @@
 #   SIN_MYSQL=1      En la fase C, omitir la prueba de MySQL en Podman (unos 3 min).
 #   PREFIJO=xxx      En las fases C y D, crear el clúster como xxx-server1..4 (con
 #                    --prefijo), para no chocar con tus máquinas server1..4.
-#   IP_INICIAL=N     En la fase D (y en los dos --dry-run del clúster de la fase A),
-#                    pasa --ip-inicial N: los nodos usan de la .N a la .N+3. Hace
-#                    falta con PREFIJO si tus server1..4 ya tienen las .10 a .13.
+#   IP_INICIAL=N     En las fases C y D (y en los dos --dry-run del clúster de la
+#                    fase A), pasa --ip-inicial N: los nodos usan de la .N a la
+#                    .N+3. Hace falta con PREFIJO si tus server1..4 ya tienen las
+#                    .10 a .13.
 #
 # Para entrar en las máquinas de prueba la batería usa una clave de usar y
 # tirar: la genera al empezar (sin frase de paso, en un directorio propio de
@@ -522,14 +523,21 @@ fase_c() {
     # Con PREFIJO=xxx, el clúster de prueba es xxx-server1..4 y xxx-gluster-base,
     # para no chocar con un clúster o un SERVER1 que tengas con los nombres normales
     local PD="${PREFIJO:-$USUARIO}" PF="${PREFIJO:+$PREFIJO-}"
-    local -a PO=()
+    local -a PO=() IO=()
     if [[ -n "${PREFIJO:-}" ]]; then PO=( --prefijo "$PREFIJO" ); fi
-    titulo "Fase C: clúster GlusterFS${PREFIJO:+ (prefijo $PREFIJO)}"
+    # Último número de la IP de server1: el del script, salvo IP_INICIAL
+    local IPI="${IP_INICIAL:-10}"
+    if [[ ! "$IPI" =~ ^[0-9]+$ ]]; then
+        echo "IP_INICIAL debe ser un número (el último de la IP de server1): '$IPI'" >&2
+        exit 1
+    fi
+    if [[ -n "${IP_INICIAL:-}" ]]; then IO=( --ip-inicial "$IPI" ); fi
+    titulo "Fase C: clúster GlusterFS${PREFIJO:+ (prefijo $PREFIJO)}${IP_INICIAL:+ (IPs desde la .$IPI)}"
     descubrir_red
 
     local -a extra=()
     local salida rc inicio
-    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --dry-run --gluster-cluster 2>&1)"; rc=$?
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --dry-run --gluster-cluster ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
     if [[ $rc == 21 ]]; then
         if [[ -z "${LIMPIAR:-}" ]]; then
             echo "  Ya existen elementos que el clúster tendría que crear:"
@@ -544,13 +552,17 @@ fase_c() {
     elif [[ $rc != 0 ]]; then
         ko "el --dry-run del clúster falla con código $rc"
         echo "$salida" | head -10 | sed 's/^/    | /'
+        if [[ $rc == 42 ]]; then
+            echo "  Si esas IPs las tienen máquinas tuyas que quieres conservar, repite con otras:"
+            echo "    IP_INICIAL=N ${PREFIJO:+PREFIJO=$PREFIJO }bash $0 c      (los nodos usarán de la .N a la .N+3)"
+        fi
         exit 1
     fi
 
     # ---------- C1: el clúster por defecto (base Noble, 3 discos por nodo) ----------
     titulo "C1: --gluster-cluster (base desde la imagen de Ubuntu, 3 discos por nodo)"
     inicio=$SECONDS
-    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} ${extra[@]+"${extra[@]}"} --gluster-cluster 2>&1)"; rc=$?
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} ${extra[@]+"${extra[@]}"} --gluster-cluster ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
     echo "$salida" >> "$LOG"
     info "tiempo total: $(( SECONDS - inicio ))s"
     [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -20 | sed 's/^/    | /'; }
@@ -562,7 +574,7 @@ fase_c() {
     local i j h ip esperado mids=() hks=()
     for i in 0 1 2 3; do
         h="server$(( i + 1 ))"
-        ip="${GW%.*}.$(( 10 + i ))"
+        ip="${GW%.*}.$(( IPI + i ))"
         titulo "Nodo $h ($ip)"
         comprueba "dominio en ejecución" bash -c "[ \"\$(virsh domstate ${PD}-$h)\" = running ]"
         comprueba "4 discos virtio conectados (vda + vdb..vdd)" bash -c "[ \"\$(virsh domblklist ${PD}-$h | grep -c '^ vd')\" = 4 ]"
@@ -582,7 +594,7 @@ fase_c() {
         # Cada nombre resuelve a su IP; el propio, a 127.0.1.1 (como con crea-entorno.sh)
         esperado=""
         for j in 0 1 2 3; do
-            if (( j == i )); then esperado+="127.0.1.1 "; else esperado+="${GW%.*}.$(( 10 + j )) "; fi
+            if (( j == i )); then esperado+="127.0.1.1 "; else esperado+="${GW%.*}.$(( IPI + j )) "; fi
         done
         en_vm_es "$ip" "/etc/hosts: server1..4 resuelven a sus IPs" "${esperado% }" \
             "for n in server1 server2 server3 server4; do getent hosts \$n | awk 'NR==1 {print \$1}'; done | tr '\n' ' ' | sed 's/ \$//'"
@@ -602,22 +614,22 @@ fase_c() {
     titulo "Entre nodos"
     comprueba "los 4 machine-id son distintos" bash -c "[ \"\$(printf '%s\n' \"\$@\" | sort -u | grep -c .)\" = 4 ]" _ "${mids[@]}"
     comprueba "las 4 claves SSH de host son distintas" bash -c "[ \"\$(printf '%s\n' \"\$@\" | sort -u | grep -c .)\" = 4 ]" _ "${hks[@]}"
-    local ip1="${GW%.*}.10" ip4="${GW%.*}.13"
+    local ip1="${GW%.*}.$IPI" ip4="${GW%.*}.$(( IPI + 3 ))"
     en_vm_es "$ip1" "server1 hace ping a server2 por nombre" "0" "ping -c2 -W2 server2 >/dev/null 2>&1; echo \$?"
     en_vm_es "$ip1" "gluster peer probe server2"     "peer probe: success" "sudo gluster peer probe server2"
     en_vm_es "$ip1" "gluster peer probe server3"     "peer probe: success" "sudo gluster peer probe server3"
     en_vm_es "$ip1" "gluster peer probe server4"     "peer probe: success" "sudo gluster peer probe server4"
     sleep 3
     en_vm_es "$ip1" "3 peers conectados"             "3" "sudo gluster peer status | grep -c 'State: Peer in Cluster (Connected)'"
-    comprueba "'sudo systemctl reboot' en server2: vuelve a arrancar (no se apaga)" reinicia_desde_dentro "${GW%.*}.11" "${PD}-server2"
-    en_vm_es "${GW%.*}.11" "server2 tras el reinicio: 3 montajes xfs" "3" "mount -t xfs | grep -c ' /gluster[123] '"
+    comprueba "'sudo systemctl reboot' en server2: vuelve a arrancar (no se apaga)" reinicia_desde_dentro "${GW%.*}.$(( IPI + 1 ))" "${PD}-server2"
+    en_vm_es "${GW%.*}.$(( IPI + 1 ))" "server2 tras el reinicio: 3 montajes xfs" "3" "mount -t xfs | grep -c ' /gluster[123] '"
 
     # ---------- C1b: el epígrafe 2.9 e)-h): MySQL en Podman sobre vDisperso, en server4 ----------
     if [[ -n "${SIN_MYSQL:-}" ]]; then
         info "SIN_MYSQL=1: se omite la prueba de MySQL en server4"
     else
         titulo "C1b: vDisperso montado en server4 y MySQL en Podman encima (boletín 2, 2.9 e-h; 1 GB de RAM)"
-        for i in 0 1 2; do en_vm "${GW%.*}.$(( 10 + i ))" sudo mkdir -p /gluster3/brick >>"$LOG" 2>&1; done
+        for i in 0 1 2; do en_vm "${GW%.*}.$(( IPI + i ))" sudo mkdir -p /gluster3/brick >>"$LOG" 2>&1; done
         en_vm_es "$ip1" "volumen vDisperso creado (disperse 3, redundancy 1)" "volume create: vDisperso: success: please start the volume to access data" \
             "sudo gluster --mode=script volume create vDisperso disperse 3 redundancy 1 server1:/gluster3/brick server2:/gluster3/brick server3:/gluster3/brick"
         en_vm_es "$ip1" "vDisperso iniciado"             "volume start: vDisperso: success" "sudo gluster volume start vDisperso"
@@ -638,7 +650,7 @@ fase_c() {
     # ---------- C2: rehacer los nodos reutilizando la base, con los 7 discos de crea-entorno.sh ----------
     titulo "C2: los 4 nodos de nuevo a partir de gluster-base.qcow2 (--limpiar --base) con --discos-nodo 7"
     inicio=$SECONDS
-    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --limpiar --gluster-cluster --base ${PF}gluster-base.qcow2 --discos-nodo 7 2>&1)"; rc=$?
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --limpiar --gluster-cluster --base ${PF}gluster-base.qcow2 --discos-nodo 7 ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
     echo "$salida" >> "$LOG"
     info "tiempo total: $(( SECONDS - inicio ))s"
     [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -12 | sed 's/^/    | /'; }
@@ -647,7 +659,7 @@ fase_c() {
     comprueba "los 4 nodos en ejecución" bash -c "[ \"\$(virsh list --name | grep -c '^${PD}-server[1-4]$')\" = 4 ]"
     comprueba "server3 es COW de gluster-base.qcow2" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/${PF}server3.qcow2' | jq -r '.\"backing-filename\"')\" = ${PF}gluster-base.qcow2 ]"
     comprueba "server3 con 8 discos virtio (vda + vdb..vdh)" bash -c "[ \"\$(virsh domblklist ${PD}-server3 | grep -c '^ vd')\" = 8 ]"
-    ip="${GW%.*}.12"
+    ip="${GW%.*}.$(( IPI + 2 ))"
     en_vm_es "$ip" "server3: hostname"                    "server3"      hostname
     en_vm_es "$ip" "server3: cloud-init sin errores ni avisos" "0"     "$CI_SIN_ERRORES"
     en_vm_es "$ip" "server3: 3 montajes xfs en /gluster*" "3"            "mount -t xfs | grep -c ' /gluster[123] '"
