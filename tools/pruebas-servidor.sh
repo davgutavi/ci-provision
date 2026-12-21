@@ -570,6 +570,7 @@ fase_c() {
 
     comprueba "la base ya no existe como dominio" bash -c "! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
     comprueba "gluster-base.qcow2 se conserva, COW de $NOBLE" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
+    comprueba "no queda el disco provisional gluster-base.nueva.qcow2" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ]"
 
     local i j h ip esperado mids=() hks=()
     for i in 0 1 2 3; do
@@ -762,6 +763,7 @@ fase_d() {
 
     comprueba "la base ya no existe como dominio" bash -c "! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
     comprueba "gluster-base.qcow2 se conserva, COW de $NOBLE" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
+    comprueba "no queda el disco provisional gluster-base.nueva.qcow2" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ]"
     for i in 0 1 2 3; do
         h="server$(( i + 1 ))"; d="${PD}-$h"
         comprueba "$h: apagado" bash -c "[ \"\$(virsh domstate $d)\" = 'shut off' ]"
