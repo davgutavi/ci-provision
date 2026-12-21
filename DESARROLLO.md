@@ -127,6 +127,13 @@ bash tools/pruebas-servidor.sh todas
   `glusterd`, ningún par en el clúster y Podman solo en `server4`); se cambia
   algo, se revierte la instantánea y se comprueba que vuelven al estado inicial.
 
+En SERVER1 de Ubuntu y de Debian (B) y en los nodos (C y D, también los hechos
+con `--base`) se comprueba además que la máquina no se actualiza sola:
+`apt-config` con `Unattended-Upgrade` a `0`, los dos temporizadores de apt
+desactivados y parados, ningún arranque de `unattended-upgrade` en su registro
+y el drop-in de `glusterd`; en los nodos, también que la unidad cargada de
+`glusterd` no tiene límite de reinicios (`StartLimitIntervalUSec` a `0`).
+
 Para entrar en las máquinas, las fases B, C y D usan una **clave de usar y tirar**:
 la batería la genera al empezar (en `~/.ci-provision-pruebas.XXXXXX`, sin frase
 de paso), se la da a las máquinas con `CI_PROVISION_PUBKEY` y la borra al
@@ -141,8 +148,8 @@ crean (la D, también si se interrumpe a medias). Variables:
   sin ella la batería se detiene si `--examen-glusterfs` fuera a eliminar algo.
 - `PREFIJO=xxx`: en las fases C y D, crea los nodos como `xxx-server1`..`4`, para
   no chocar con los que tengas con los nombres normales.
-- `IP_INICIAL=N`: en la fase D (y en los dos `--dry-run` del clúster de la fase A),
-  pasa `--ip-inicial N`. Hace falta con `PREFIJO` si tus `server1`..`4` ya tienen
+- `IP_INICIAL=N`: en las fases C y D (y en los dos `--dry-run` del clúster de la
+  fase A), pasa `--ip-inicial N`, y las comprobaciones usan de la `.N` a la `.N+3`. Hace falta con `PREFIJO` si tus `server1`..`4` ya tienen
   las IPs `.10` a `.13`.
 - `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar. Como la
   clave de pruebas se borra, solo se podrá entrar en ellas por consola.
@@ -189,6 +196,25 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   discos y, al revertirla, el nodo queda apagado y como recién creado; con la
   ISO fallaría al revertirla. Un nodo en el que cloud-init informó de errores
   la recibe igual, y el resumen lo marca.
+- Ninguna máquina se actualiza sola, y `glusterd`, si se instala, no tiene
+  límite de reinicios (`yaml_ficheros_apt_y_glusterd` y `yaml_runcmd`,
+  cloudinit.sh). Con las actualizaciones automáticas, `unattended-upgrades`
+  actualiza en muchas tandas a una hora al azar, `needrestart` reinicia
+  `glusterd` en cada una que toca sus bibliotecas, y la unidad de Ubuntu
+  (`StartLimitBurst=6` en una hora) lo deja en `failed` al séptimo arranque, y
+  el clúster deja de funcionar (anotado el 18-dic-2026). Por eso todos los
+  user-data llevan el fichero de apt `99ci-provision-sin-actualizaciones` (se
+  lee después de `20auto-upgrades`) y el drop-in
+  `glusterd.service.d/ci-provision-sin-limite.conf`, y sus dos primeras órdenes
+  de `runcmd` son `systemctl disable --now` de los dos temporizadores y
+  `systemctl daemon-reload` (sin el reinicio final, con `--no-wait`, systemd no
+  leería el drop-in). El drop-in va en todas las máquinas: cubre también una
+  máquina suelta hecha con `--base` desde una base GlusterFS y la base que se
+  construye a mano sobre una máquina normal; sin `glusterd`, systemd no lo usa.
+  En los nodos va aunque la base ya lo lleve, porque con `--base` la base puede
+  ser de una versión anterior. No se desinstala ni se enmascara nada. En YAML
+  una segunda clave `write_files` sustituiría a la primera: en los nodos, estos
+  ficheros van en la misma lista que `/etc/hosts`.
 - Un dominio solo se trata como del alumno si sus discos están en el silo
   (`dominio_en_silo`): los nombres de dominio son de todo el servidor.
 - Lo que decide qué se borra falla en cerrado: si `virsh list --all`, las

@@ -17,6 +17,10 @@ Todas las máquinas que crea tienen:
 - Usuario `root` con contraseña `s1st3mas`, **solo para la consola**.
 - Consola gráfica activa (`virt-viewer`).
 - `qemu-guest-agent` instalado y zona horaria `Europe/Madrid`.
+- Sin actualizaciones automáticas. Antes de instalar algo, ejecuta
+  `sudo apt update`.
+- Si instalas GlusterFS, `glusterd` no tiene límite de reinicios: una
+  actualización no lo deja parado.
 
 ### ✔ Funcionalidades opcionales
 - `--imagen debian12`: parte de Debian 12 en lugar de Ubuntu 24.04 (la máquina del boletín 1).
@@ -333,7 +337,8 @@ conectados como `vdb`..`vdg`. Queda lista para todo el resto del bloque:
   en cuanto el script termina, encendida o apagada;
 - `root` tiene la contraseña `s1st3mas` en la consola, que es la que te pedirá la
   máquina si arranca en **modo de emergencia** (epígrafe 2.3);
-- `apt` funciona, para instalar lo que pidan los ejercicios (por ejemplo, `lvm2`).
+- `apt` funciona, para instalar lo que pidan los ejercicios (por ejemplo, `lvm2`):
+  ejecuta antes `sudo apt update`, porque la máquina no se actualiza sola.
 
 ### **Si `server1` ya existía y quieres rehacerla desde cero**
 
@@ -356,7 +361,8 @@ Crea, en dos fases:
 
 1. **Una imagen base** `gluster-base.qcow2` (Ubuntu 24.04, copia COW de la misma
    imagen cloud que SERVER1), con `glusterfs-server` instalado, `glusterd`
-   habilitado, la zona horaria `Europe/Madrid` y el `machine-id` vacío. Se
+   habilitado y sin límite de reinicios, la zona horaria `Europe/Madrid` y el
+   `machine-id` vacío. Se
    construye en una máquina provisional (`usuario-gluster-base`) que, al terminar,
    se apaga y se elimina; el disco **se conserva**, porque los nodos son copias
    COW de él.
@@ -463,7 +469,7 @@ asistente.
 | Discos extra | **Siete** de 40G: `vdb`..`vdh` |
 | Formateados | `vdb`, `vdc` y `vdd`, en xfs y montados en `/gluster1`, `/gluster2` y `/gluster3` (desde `/etc/fstab`) |
 | Sin formatear | `vde`, `vdf`, `vdg` y `vdh`: sin particiones ni sistema de ficheros |
-| GlusterFS | `glusterfs-server` instalado y `glusterd` habilitado (arranca con el nodo) |
+| GlusterFS | `glusterfs-server` instalado y `glusterd` habilitado (arranca con el nodo y no tiene límite de reinicios) |
 | Podman | Instalado **solo en `server4`** |
 | `/etc/hosts` | Con los cuatro nombres (`server1`..`server4`) y sus IP |
 | Acceso | `ssh administrador@IP` con tu clave pública (`sudo` sin contraseña); por consola, `root` con contraseña `s1st3mas`. Ver [accesos](#accesos) |
