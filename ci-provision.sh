@@ -981,8 +981,10 @@ Si no la tienes, genera una pareja de claves nueva con: ssh-keygen"
 # Conflictos con lo que ya existe, y --limpiar
 #
 # El script siempre crea dominios y discos nuevos. Si alguno de los que va a
-# crear ya existe, se detiene y lo dice; con --limpiar los elimina antes, pero
-# solo exactamente esos: nunca otro dominio ni otro fichero del silo.
+# crear ya existe, se detiene y lo dice; con --limpiar los elimina, pero solo
+# exactamente esos: nunca otro dominio ni otro fichero del silo. Si la orden
+# construye una imagen base GlusterFS, lo que no estorba para construirla se
+# elimina cuando está lista (crear_base_gluster): si falla, se conserva.
 #
 # Aquí están también las comprobaciones que comparten --limpiar, --eliminar y
 # --eliminar-todo para no borrar nunca lo que no se debe:
@@ -1336,6 +1338,76 @@ Si no sabes arreglarlo, avisa a tu profesor."
 # Conflictos con lo que el script va a crear
 ########################################
 
+# Donde se construye una imagen base GlusterFS hasta que está lista
+# (gluster-base.qcow2 → gluster-base.nueva.qcow2): mientras, la anterior y lo
+# que sale de ella siguen como estaban
+disco_provisional() {   # DISCO
+    local dir="${1%/*}" nombre="${1##*/}"
+    if [[ "$dir" == "$1" ]]; then dir="."; fi
+    if [[ "$nombre" == ?*.* ]]; then
+        echo "$dir/${nombre%.*}.nueva.${nombre##*.}"
+    else
+        echo "$dir/$nombre.nueva"
+    fi
+}
+
+# "DOMINIO DISCO" de la imagen base GlusterFS que va a construir esta orden;
+# falla si no construye ninguna
+base_que_se_construye() {
+    if $CLUSTER && [[ -z "$BASE_OPT" ]]; then
+        echo "${PREFIJO_DOMINIO}-${CLUSTER_BASE} $(disco_base_cluster)"
+    elif $GLUSTERFS; then
+        echo "$VM_NAME $DISCO_MAIN"
+    else
+        return 1
+    fi
+}
+
+# Elimina lo que ya ha aceptado eliminar comprobar_conflictos. Anota cada
+# elemento en cuanto está eliminado (ELIMINADOS_ANTES) y lo quita de lo que
+# queda para cuando la base esté lista (LUEGO_*): el deshacer dice qué se ha
+# eliminado y qué sigue como estaba.
+eliminar_elementos() {   # NOMBRE_LISTA_DOMINIOS NOMBRE_LISTA_FICHEROS
+    local -n _dominios="$1" _ficheros="$2"
+    local -a ds=( ${_dominios[@]+"${_dominios[@]}"} ) fs=( ${_ficheros[@]+"${_ficheros[@]}"} )
+    local d f
+    for d in ${ds[@]+"${ds[@]}"}; do
+        virsh destroy "$d" >/dev/null 2>&1 || true
+        if ! undefine_dominio "$d" >/dev/null; then
+            error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
+  virsh destroy $d; $(orden_undefine "$d")"
+        fi
+        ELIMINADOS_ANTES+=( "dominio $d" )
+        quitar_de_lista LUEGO_DOMINIOS "$d"
+        echo "  ✔ dominio $d eliminado"
+    done
+    for f in ${fs[@]+"${fs[@]}"}; do
+        rm -f "$f"
+        ELIMINADOS_ANTES+=( "disco $f" )
+        quitar_de_lista LUEGO_FICHEROS "$f"
+        echo "  ✔ disco $f eliminado"
+    done
+}
+
+# Antes de eliminar lo que se dejó para cuando la base estuviera lista, se
+# vuelve a comprobar que se puede: han pasado minutos desde la confirmación.
+# Si algo ya no se puede eliminar, no se elimina nada de ello.
+comprobar_luego() {   # DISCO_DE_LA_BASE_NUEVA
+    local x msg
+    if (( ${#LUEGO_FICHEROS[@]} == 0 )); then return 0; fi
+    cargar_dominios_vecinos
+    filtrar_borrables "${LUEGO_FICHEROS[@]}"
+    if (( ${#CONSERVADOS[@]} > 0 )); then
+        msg="La imagen base nueva está lista, pero ya no se puede eliminar todo lo que había antes:"
+        for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
+        msg+=$'\n'"No se ha eliminado nada de ello: tus máquinas y tus discos siguen como estaban."
+        msg+=$'\n'"La imagen base nueva se conserva como $1."
+        msg+=$'\n'"Mira qué ha cambiado con: $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+        msg+=$'\n'"Cuando lo resuelvas, repite la orden."
+        error 21 "$msg"
+    fi
+}
+
 # Con --examen-glusterfs los nombres son fijos. Suele pasar con los nodos del
 # boletín hechos a mano: si sus discos se llaman de otra forma, --limpiar no
 # los elimina y siguen dependiendo de la imagen base. --eliminar sí, porque
@@ -1434,6 +1506,25 @@ $remedio"
         error 21 "$msg"
     fi
 
+    # Si la orden construye una imagen base, al empezar solo se elimina lo que
+    # estorba para construirla (el dominio con su nombre y el disco
+    # provisional, restos de una construcción anterior); lo demás, cuando esté
+    # lista (crear_base_gluster): si no llega a estarlo, se conserva
+    local -a ahora_d=() ahora_f=()
+    local base="" base_d="" base_f=""
+    LUEGO_DOMINIOS=()
+    LUEGO_FICHEROS=()
+    if base="$(base_que_se_construye)"; then
+        base_d="${base%% *}"
+        base_f="$(disco_provisional "${base#* }")"
+    fi
+    for d in ${dominios[@]+"${dominios[@]}"}; do
+        if [[ -z "$base" || "$d" == "$base_d" ]]; then ahora_d+=( "$d" ); else LUEGO_DOMINIOS+=( "$d" ); fi
+    done
+    for f in ${ficheros[@]+"${ficheros[@]}"}; do
+        if [[ -z "$base" || "$f" == "$base_f" ]]; then ahora_f+=( "$f" ); else LUEGO_FICHEROS+=( "$f" ); fi
+    done
+
     if $EXAMEN; then
         echo "$OPCION_EXAMEN: se van a eliminar estos elementos (y solo estos):"
     else
@@ -1441,6 +1532,9 @@ $remedio"
     fi
     for d in ${dominios[@]+"${dominios[@]}"}; do echo "  dominio  $d"; done
     for f in ${ficheros[@]+"${ficheros[@]}"}; do echo "  disco    $f"; done
+    if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+        echo "  (se eliminan cuando la base nueva esté lista: si no llega a estarlo, se conservan)"
+    fi
     if $EXAMEN && (( ${#dominios[@]} > 0 )); then
         echo "OJO: se pierde todo lo que hayas hecho en esas máquinas (p.ej., el boletín 2)."
     fi
@@ -1448,6 +1542,8 @@ $remedio"
     if $DRY_RUN; then
         echo "  (--dry-run: no se elimina nada)"
         echo
+        LUEGO_DOMINIOS=()
+        LUEGO_FICHEROS=()
         return 0
     fi
 
@@ -1461,21 +1557,9 @@ $remedio"
         SALIDA_CONTROLADA=true
         exit 0
     fi
-    ELIMINADO_ANTES=true
 
-    for d in ${dominios[@]+"${dominios[@]}"}; do
-        virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! undefine_dominio "$d" >/dev/null; then
-            error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
-  virsh destroy $d; $(orden_undefine "$d")"
-        fi
-        echo "  ✔ dominio $d eliminado"
-    done
-
-    for f in ${ficheros[@]+"${ficheros[@]}"}; do
-        rm -f "$f"
-        echo "  ✔ disco $f eliminado"
-    done
+    # shellcheck disable=SC2034  # eliminar_elementos las recibe por su nombre
+    eliminar_elementos ahora_d ahora_f
     echo
 }
 
@@ -2378,6 +2462,8 @@ objetivos_cluster() {
     if [[ -z "$BASE_OPT" ]]; then
         OBJ_DOMINIOS+=( "${PREFIJO_DOMINIO}-${CLUSTER_BASE}" )
         OBJ_FICHEROS+=( "${SILO_DIR}/$(disco_de "$CLUSTER_BASE")" )
+        # El de una construcción anterior que no llegó a terminar
+        OBJ_FICHEROS+=( "$(disco_provisional "${SILO_DIR}/$(disco_de "$CLUSTER_BASE")")" )
     fi
     for host in "${CLUSTER_NODOS[@]}"; do
         OBJ_DOMINIOS+=( "${PREFIJO_DOMINIO}-${host}" )
@@ -2393,12 +2479,19 @@ objetivos_cluster() {
 # y elimina el dominio. Queda solo el disco, listo para hacer copias COW.
 # Es lo que describen los apartados 2.4 a) y b) del boletín 2, y lo usan
 # tanto --glusterfs como la fase 1 de --gluster-cluster.
+# Si ya hay una base con ese nombre (--limpiar la eliminará cuando esta esté
+# lista), se construye en un disco provisional; con ella lista, se elimina lo
+# que --limpiar dejó para ese momento y el disco pasa a su nombre.
 #   crear_base_gluster DOMINIO HOSTNAME DISCO
 ########################################
 crear_base_gluster() {
     local vm="$1" host="$2" disco="$3"
+    local nueva="$disco"
+    if [[ -e "$disco" ]]; then
+        nueva="$(disco_provisional "$disco")"
+    fi
 
-    crear_maquina "$vm" "$host" "" gluster "$disco" "$BASE_IMG"
+    crear_maquina "$vm" "$host" "" gluster "$nueva" "$BASE_IMG"
 
     # Para una base no vale "se da por terminada": si no se puede consultar
     # cloud-init, se sigue esperando hasta agotar el tiempo
@@ -2429,7 +2522,7 @@ La máquina se conserva para que puedas examinarla:
   $acceso
   y dentro: cloud-init status --long
 Cuando termines, ${repetir}, o elimínala tú:
-  virsh destroy $vm; $(orden_undefine "$vm"); rm $disco"
+  virsh destroy $vm; $(orden_undefine "$vm"); rm $nueva"
     fi
 
     echo "→ Apagando '$vm'…"
@@ -2442,9 +2535,26 @@ y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_u
     # El dominio sobra: el disco se queda como respaldo de las copias
     undefine_dominio "$vm" >/dev/null
     quitar_dominio_creado "$vm"
-    # A partir de aquí la base ya vale: si falla lo siguiente, se conserva
-    quitar_disco_creado "$disco"
-    BASE_CONSERVADA="$disco"
+    # A partir de aquí la base ya vale: si falla lo siguiente (también al
+    # eliminar lo anterior), se conserva
+    quitar_disco_creado "$nueva"
+    BASE_CONSERVADA="$nueva"
+
+    # Con la base lista, lo que había antes (--limpiar) ya se puede eliminar
+    if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+        comprobar_luego "$nueva"
+        echo "→ Base lista; se elimina lo que había antes:"
+        eliminar_elementos LUEGO_DOMINIOS LUEGO_FICHEROS
+    fi
+    if [[ "$nueva" != "$disco" ]]; then
+        # mv -n no pisa un disco que haya creado otra ejecución entretanto
+        if [[ -e "$disco" ]] || ! mv -n "$nueva" "$disco" || [[ -e "$nueva" ]]; then
+            error 21 "El disco $disco ya existe: lo ha creado otra orden mientras se ejecutaba esta.
+No se ha tocado. La imagen base nueva se conserva como $nueva.
+Compruébalo con: $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+        fi
+        BASE_CONSERVADA="$disco"
+    fi
     echo "✔ Base lista: $(basename "$disco") (el dominio '$vm' se ha eliminado; el disco se conserva)."
 }
 
@@ -3751,7 +3861,9 @@ DOMINIOS_CREADOS=()
 DISCOS_CREADOS=()
 DIRS_CREADOS=()          # directorios cloud-init nuevos de esta ejecución
 BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aunque falle lo siguiente
-ELIMINADO_ANTES=false     # true si se ha eliminado al empezar lo que ya existía (--limpiar, --examen-glusterfs)
+ELIMINADOS_ANTES=()      # lo que existía y ya se ha eliminado (--limpiar, --examen-glusterfs)
+LUEGO_DOMINIOS=()        # lo que existía y se elimina cuando la base GlusterFS nueva esté lista
+LUEGO_FICHEROS=()
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
 SALIDA_CONTROLADA=false   # true si se sale por un error propio (validaciones)
 INTERRUMPIDO=false        # true si el usuario pulsa Ctrl-C
@@ -3871,8 +3983,14 @@ revertir_cambios() {
         fi
     fi
 
-    if $EXAMEN && $ELIMINADO_ANTES; then
-        echo "  (lo que existía antes se eliminó al empezar, como te avisó: repite la orden)" >&2
+    if (( ${#ELIMINADOS_ANTES[@]} > 0 )); then
+        local e
+        echo "  Como se te avisó, ya se ha eliminado lo que existía antes (no se recupera):" >&2
+        for e in "${ELIMINADOS_ANTES[@]}"; do echo "    $e" >&2; done
+        if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+            echo "  Lo demás que existía antes sigue como estaba." >&2
+        fi
+        echo "  Repite la orden para crearlo de nuevo, desde cero." >&2
     else
         echo "  (nada que existiera antes de ejecutar el script se ha tocado)" >&2
     fi
@@ -3986,8 +4104,8 @@ Opciones:
                        tres primeros se formatean y se montan.
   $OPCION_EXAMEN   La infraestructura de los controles de GlusterFS. Como
                        --limpiar --gluster-cluster --discos-nodo ${#UNIDADES_POSIBLES_NODO[@]}: ELIMINA los nodos, la
-                       imagen base y sus discos si ya existen (previa confirmación) y
-                       los crea de nuevo, con Podman en ${NODO_PODMAN}; al terminar, los
+                       imagen base y sus discos si ya existen (previa confirmación,
+                       cuando la imagen base nueva está lista) y los crea de nuevo, con Podman en ${NODO_PODMAN}; al terminar, los
                        deja apagados y con la instantánea ${INSTANTANEA_INICIAL}. Solo se
                        combina con --si, --prefijo, --ip-inicial, --red, --ram,
                        --vcpus, --no-root, --no-virt-viewer y --dry-run
@@ -4002,8 +4120,9 @@ Opciones:
   --no-virt-viewer     No habilita la consola gráfica (virt-viewer). La consola de
                        texto (virsh console) sigue funcionando.
   --limpiar            Si ya existen los dominios o discos que el script va a
-                       crear, los elimina antes (solo esos; nada más), previa
-                       confirmación
+                       crear, los elimina (solo esos; nada más), previa
+                       confirmación. Si construye una imagen base GlusterFS, los
+                       elimina cuando la nueva está lista
   --si                 Da por contestadas que sí las confirmaciones de --limpiar,
                        $OPCION_EXAMEN, --eliminar y --eliminar-todo. Sin terminal
                        (p.ej. desde otro script) son obligatorias: sin --si no se
@@ -4682,6 +4801,10 @@ Elige otro nombre para el disco principal."
     fi
     OBJ_DOMINIOS=( "$VM_NAME" )
     OBJ_FICHEROS=( "$DISCO_MAIN" ${EXTRAS[@]+"${EXTRAS[@]}"} )
+    if $GLUSTERFS; then
+        # El de una construcción anterior que no llegó a terminar
+        OBJ_FICHEROS+=( "$(disco_provisional "$DISCO_MAIN")" )
+    fi
 }
 
 # Crea una máquina: reserva sus discos, escribe los ficheros cloud-init, crea

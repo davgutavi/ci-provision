@@ -2,8 +2,10 @@
 # Conflictos con lo que ya existe, y --limpiar
 #
 # El script siempre crea dominios y discos nuevos. Si alguno de los que va a
-# crear ya existe, se detiene y lo dice; con --limpiar los elimina antes, pero
-# solo exactamente esos: nunca otro dominio ni otro fichero del silo.
+# crear ya existe, se detiene y lo dice; con --limpiar los elimina, pero solo
+# exactamente esos: nunca otro dominio ni otro fichero del silo. Si la orden
+# construye una imagen base GlusterFS, lo que no estorba para construirla se
+# elimina cuando está lista (crear_base_gluster): si falla, se conserva.
 #
 # Aquí están también las comprobaciones que comparten --limpiar, --eliminar y
 # --eliminar-todo para no borrar nunca lo que no se debe:
@@ -357,6 +359,76 @@ Si no sabes arreglarlo, avisa a tu profesor."
 # Conflictos con lo que el script va a crear
 ########################################
 
+# Donde se construye una imagen base GlusterFS hasta que está lista
+# (gluster-base.qcow2 → gluster-base.nueva.qcow2): mientras, la anterior y lo
+# que sale de ella siguen como estaban
+disco_provisional() {   # DISCO
+    local dir="${1%/*}" nombre="${1##*/}"
+    if [[ "$dir" == "$1" ]]; then dir="."; fi
+    if [[ "$nombre" == ?*.* ]]; then
+        echo "$dir/${nombre%.*}.nueva.${nombre##*.}"
+    else
+        echo "$dir/$nombre.nueva"
+    fi
+}
+
+# "DOMINIO DISCO" de la imagen base GlusterFS que va a construir esta orden;
+# falla si no construye ninguna
+base_que_se_construye() {
+    if $CLUSTER && [[ -z "$BASE_OPT" ]]; then
+        echo "${PREFIJO_DOMINIO}-${CLUSTER_BASE} $(disco_base_cluster)"
+    elif $GLUSTERFS; then
+        echo "$VM_NAME $DISCO_MAIN"
+    else
+        return 1
+    fi
+}
+
+# Elimina lo que ya ha aceptado eliminar comprobar_conflictos. Anota cada
+# elemento en cuanto está eliminado (ELIMINADOS_ANTES) y lo quita de lo que
+# queda para cuando la base esté lista (LUEGO_*): el deshacer dice qué se ha
+# eliminado y qué sigue como estaba.
+eliminar_elementos() {   # NOMBRE_LISTA_DOMINIOS NOMBRE_LISTA_FICHEROS
+    local -n _dominios="$1" _ficheros="$2"
+    local -a ds=( ${_dominios[@]+"${_dominios[@]}"} ) fs=( ${_ficheros[@]+"${_ficheros[@]}"} )
+    local d f
+    for d in ${ds[@]+"${ds[@]}"}; do
+        virsh destroy "$d" >/dev/null 2>&1 || true
+        if ! undefine_dominio "$d" >/dev/null; then
+            error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
+  virsh destroy $d; $(orden_undefine "$d")"
+        fi
+        ELIMINADOS_ANTES+=( "dominio $d" )
+        quitar_de_lista LUEGO_DOMINIOS "$d"
+        echo "  ✔ dominio $d eliminado"
+    done
+    for f in ${fs[@]+"${fs[@]}"}; do
+        rm -f "$f"
+        ELIMINADOS_ANTES+=( "disco $f" )
+        quitar_de_lista LUEGO_FICHEROS "$f"
+        echo "  ✔ disco $f eliminado"
+    done
+}
+
+# Antes de eliminar lo que se dejó para cuando la base estuviera lista, se
+# vuelve a comprobar que se puede: han pasado minutos desde la confirmación.
+# Si algo ya no se puede eliminar, no se elimina nada de ello.
+comprobar_luego() {   # DISCO_DE_LA_BASE_NUEVA
+    local x msg
+    if (( ${#LUEGO_FICHEROS[@]} == 0 )); then return 0; fi
+    cargar_dominios_vecinos
+    filtrar_borrables "${LUEGO_FICHEROS[@]}"
+    if (( ${#CONSERVADOS[@]} > 0 )); then
+        msg="La imagen base nueva está lista, pero ya no se puede eliminar todo lo que había antes:"
+        for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
+        msg+=$'\n'"No se ha eliminado nada de ello: tus máquinas y tus discos siguen como estaban."
+        msg+=$'\n'"La imagen base nueva se conserva como $1."
+        msg+=$'\n'"Mira qué ha cambiado con: $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+        msg+=$'\n'"Cuando lo resuelvas, repite la orden."
+        error 21 "$msg"
+    fi
+}
+
 # Con --examen-glusterfs los nombres son fijos. Suele pasar con los nodos del
 # boletín hechos a mano: si sus discos se llaman de otra forma, --limpiar no
 # los elimina y siguen dependiendo de la imagen base. --eliminar sí, porque
@@ -455,6 +527,25 @@ $remedio"
         error 21 "$msg"
     fi
 
+    # Si la orden construye una imagen base, al empezar solo se elimina lo que
+    # estorba para construirla (el dominio con su nombre y el disco
+    # provisional, restos de una construcción anterior); lo demás, cuando esté
+    # lista (crear_base_gluster): si no llega a estarlo, se conserva
+    local -a ahora_d=() ahora_f=()
+    local base="" base_d="" base_f=""
+    LUEGO_DOMINIOS=()
+    LUEGO_FICHEROS=()
+    if base="$(base_que_se_construye)"; then
+        base_d="${base%% *}"
+        base_f="$(disco_provisional "${base#* }")"
+    fi
+    for d in ${dominios[@]+"${dominios[@]}"}; do
+        if [[ -z "$base" || "$d" == "$base_d" ]]; then ahora_d+=( "$d" ); else LUEGO_DOMINIOS+=( "$d" ); fi
+    done
+    for f in ${ficheros[@]+"${ficheros[@]}"}; do
+        if [[ -z "$base" || "$f" == "$base_f" ]]; then ahora_f+=( "$f" ); else LUEGO_FICHEROS+=( "$f" ); fi
+    done
+
     if $EXAMEN; then
         echo "$OPCION_EXAMEN: se van a eliminar estos elementos (y solo estos):"
     else
@@ -462,6 +553,9 @@ $remedio"
     fi
     for d in ${dominios[@]+"${dominios[@]}"}; do echo "  dominio  $d"; done
     for f in ${ficheros[@]+"${ficheros[@]}"}; do echo "  disco    $f"; done
+    if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+        echo "  (se eliminan cuando la base nueva esté lista: si no llega a estarlo, se conservan)"
+    fi
     if $EXAMEN && (( ${#dominios[@]} > 0 )); then
         echo "OJO: se pierde todo lo que hayas hecho en esas máquinas (p.ej., el boletín 2)."
     fi
@@ -469,6 +563,8 @@ $remedio"
     if $DRY_RUN; then
         echo "  (--dry-run: no se elimina nada)"
         echo
+        LUEGO_DOMINIOS=()
+        LUEGO_FICHEROS=()
         return 0
     fi
 
@@ -482,20 +578,8 @@ $remedio"
         SALIDA_CONTROLADA=true
         exit 0
     fi
-    ELIMINADO_ANTES=true
 
-    for d in ${dominios[@]+"${dominios[@]}"}; do
-        virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! undefine_dominio "$d" >/dev/null; then
-            error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
-  virsh destroy $d; $(orden_undefine "$d")"
-        fi
-        echo "  ✔ dominio $d eliminado"
-    done
-
-    for f in ${ficheros[@]+"${ficheros[@]}"}; do
-        rm -f "$f"
-        echo "  ✔ disco $f eliminado"
-    done
+    # shellcheck disable=SC2034  # eliminar_elementos las recibe por su nombre
+    eliminar_elementos ahora_d ahora_f
     echo
 }

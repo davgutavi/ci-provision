@@ -173,7 +173,9 @@ DOMINIOS_CREADOS=()
 DISCOS_CREADOS=()
 DIRS_CREADOS=()          # directorios cloud-init nuevos de esta ejecución
 BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aunque falle lo siguiente
-ELIMINADO_ANTES=false     # true si se ha eliminado al empezar lo que ya existía (--limpiar, --examen-glusterfs)
+ELIMINADOS_ANTES=()      # lo que existía y ya se ha eliminado (--limpiar, --examen-glusterfs)
+LUEGO_DOMINIOS=()        # lo que existía y se elimina cuando la base GlusterFS nueva esté lista
+LUEGO_FICHEROS=()
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
 SALIDA_CONTROLADA=false   # true si se sale por un error propio (validaciones)
 INTERRUMPIDO=false        # true si el usuario pulsa Ctrl-C
@@ -301,8 +303,14 @@ revertir_cambios() {
         fi
     fi
 
-    if $EXAMEN && $ELIMINADO_ANTES; then
-        echo "  (lo que existía antes se eliminó al empezar, como te avisó: repite la orden)" >&2
+    if (( ${#ELIMINADOS_ANTES[@]} > 0 )); then
+        local e
+        echo "  Como se te avisó, ya se ha eliminado lo que existía antes (no se recupera):" >&2
+        for e in "${ELIMINADOS_ANTES[@]}"; do echo "    $e" >&2; done
+        if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+            echo "  Lo demás que existía antes sigue como estaba." >&2
+        fi
+        echo "  Repite la orden para crearlo de nuevo, desde cero." >&2
     else
         echo "  (nada que existiera antes de ejecutar el script se ha tocado)" >&2
     fi
@@ -416,8 +424,8 @@ Opciones:
                        tres primeros se formatean y se montan.
   $OPCION_EXAMEN   La infraestructura de los controles de GlusterFS. Como
                        --limpiar --gluster-cluster --discos-nodo ${#UNIDADES_POSIBLES_NODO[@]}: ELIMINA los nodos, la
-                       imagen base y sus discos si ya existen (previa confirmación) y
-                       los crea de nuevo, con Podman en ${NODO_PODMAN}; al terminar, los
+                       imagen base y sus discos si ya existen (previa confirmación,
+                       cuando la imagen base nueva está lista) y los crea de nuevo, con Podman en ${NODO_PODMAN}; al terminar, los
                        deja apagados y con la instantánea ${INSTANTANEA_INICIAL}. Solo se
                        combina con --si, --prefijo, --ip-inicial, --red, --ram,
                        --vcpus, --no-root, --no-virt-viewer y --dry-run
@@ -432,8 +440,9 @@ Opciones:
   --no-virt-viewer     No habilita la consola gráfica (virt-viewer). La consola de
                        texto (virsh console) sigue funcionando.
   --limpiar            Si ya existen los dominios o discos que el script va a
-                       crear, los elimina antes (solo esos; nada más), previa
-                       confirmación
+                       crear, los elimina (solo esos; nada más), previa
+                       confirmación. Si construye una imagen base GlusterFS, los
+                       elimina cuando la nueva está lista
   --si                 Da por contestadas que sí las confirmaciones de --limpiar,
                        $OPCION_EXAMEN, --eliminar y --eliminar-todo. Sin terminal
                        (p.ej. desde otro script) son obligatorias: sin --si no se
@@ -1112,6 +1121,10 @@ Elige otro nombre para el disco principal."
     fi
     OBJ_DOMINIOS=( "$VM_NAME" )
     OBJ_FICHEROS=( "$DISCO_MAIN" ${EXTRAS[@]+"${EXTRAS[@]}"} )
+    if $GLUSTERFS; then
+        # El de una construcción anterior que no llegó a terminar
+        OBJ_FICHEROS+=( "$(disco_provisional "$DISCO_MAIN")" )
+    fi
 }
 
 # Crea una máquina: reserva sus discos, escribe los ficheros cloud-init, crea

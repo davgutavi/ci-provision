@@ -64,6 +64,8 @@ objetivos_cluster() {
     if [[ -z "$BASE_OPT" ]]; then
         OBJ_DOMINIOS+=( "${PREFIJO_DOMINIO}-${CLUSTER_BASE}" )
         OBJ_FICHEROS+=( "${SILO_DIR}/$(disco_de "$CLUSTER_BASE")" )
+        # El de una construcción anterior que no llegó a terminar
+        OBJ_FICHEROS+=( "$(disco_provisional "${SILO_DIR}/$(disco_de "$CLUSTER_BASE")")" )
     fi
     for host in "${CLUSTER_NODOS[@]}"; do
         OBJ_DOMINIOS+=( "${PREFIJO_DOMINIO}-${host}" )
@@ -79,12 +81,19 @@ objetivos_cluster() {
 # y elimina el dominio. Queda solo el disco, listo para hacer copias COW.
 # Es lo que describen los apartados 2.4 a) y b) del boletín 2, y lo usan
 # tanto --glusterfs como la fase 1 de --gluster-cluster.
+# Si ya hay una base con ese nombre (--limpiar la eliminará cuando esta esté
+# lista), se construye en un disco provisional; con ella lista, se elimina lo
+# que --limpiar dejó para ese momento y el disco pasa a su nombre.
 #   crear_base_gluster DOMINIO HOSTNAME DISCO
 ########################################
 crear_base_gluster() {
     local vm="$1" host="$2" disco="$3"
+    local nueva="$disco"
+    if [[ -e "$disco" ]]; then
+        nueva="$(disco_provisional "$disco")"
+    fi
 
-    crear_maquina "$vm" "$host" "" gluster "$disco" "$BASE_IMG"
+    crear_maquina "$vm" "$host" "" gluster "$nueva" "$BASE_IMG"
 
     # Para una base no vale "se da por terminada": si no se puede consultar
     # cloud-init, se sigue esperando hasta agotar el tiempo
@@ -115,7 +124,7 @@ La máquina se conserva para que puedas examinarla:
   $acceso
   y dentro: cloud-init status --long
 Cuando termines, ${repetir}, o elimínala tú:
-  virsh destroy $vm; $(orden_undefine "$vm"); rm $disco"
+  virsh destroy $vm; $(orden_undefine "$vm"); rm $nueva"
     fi
 
     echo "→ Apagando '$vm'…"
@@ -128,9 +137,26 @@ y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_u
     # El dominio sobra: el disco se queda como respaldo de las copias
     undefine_dominio "$vm" >/dev/null
     quitar_dominio_creado "$vm"
-    # A partir de aquí la base ya vale: si falla lo siguiente, se conserva
-    quitar_disco_creado "$disco"
-    BASE_CONSERVADA="$disco"
+    # A partir de aquí la base ya vale: si falla lo siguiente (también al
+    # eliminar lo anterior), se conserva
+    quitar_disco_creado "$nueva"
+    BASE_CONSERVADA="$nueva"
+
+    # Con la base lista, lo que había antes (--limpiar) ya se puede eliminar
+    if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+        comprobar_luego "$nueva"
+        echo "→ Base lista; se elimina lo que había antes:"
+        eliminar_elementos LUEGO_DOMINIOS LUEGO_FICHEROS
+    fi
+    if [[ "$nueva" != "$disco" ]]; then
+        # mv -n no pisa un disco que haya creado otra ejecución entretanto
+        if [[ -e "$disco" ]] || ! mv -n "$nueva" "$disco" || [[ -e "$nueva" ]]; then
+            error 21 "El disco $disco ya existe: lo ha creado otra orden mientras se ejecutaba esta.
+No se ha tocado. La imagen base nueva se conserva como $nueva.
+Compruébalo con: $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+        fi
+        BASE_CONSERVADA="$disco"
+    fi
     echo "✔ Base lista: $(basename "$disco") (el dominio '$vm' se ha eliminado; el disco se conserva)."
 }
 

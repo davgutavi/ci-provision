@@ -180,6 +180,17 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   una cadena de cualquier longitud) una copia que se conserva, ni una imagen
   cloud. El mapa de respaldos se lee una vez (`cargar_respaldos`); cargarlo
   dentro de `$(...)` no sirve, porque se pierde al salir de la subshell.
+- Si la orden construye una imagen base GlusterFS (`base_que_se_construye`),
+  `comprobar_conflictos` solo elimina al empezar el dominio de la base y el
+  disco provisional (`disco_provisional`: `gluster-base.nueva.qcow2`), restos
+  de una construcción anterior. Lo demás queda en `LUEGO_DOMINIOS` y
+  `LUEGO_FICHEROS`. `crear_base_gluster` construye la base en el provisional
+  si ya existe la anterior y, con ella lista, vuelve a pasar lo apartado por
+  `filtrar_borrables` (`comprobar_luego`: si algo ya no se puede eliminar, no
+  se elimina nada de ello, error 21), lo elimina (`eliminar_elementos`) y
+  cambia el nombre con `mv -n`. Los nodos se crean después, así que son copias
+  de `gluster-base.qcow2`. El deshacer dice qué se ha eliminado
+  (`ELIMINADOS_ANTES`) y qué sigue como estaba.
 - `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
   convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
   se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de
