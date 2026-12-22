@@ -75,6 +75,10 @@ las sumas de las descargas. La función `definir_dominio` de `test/helpers.bash`
 crea máquinas que no ha creado el script (hechas a mano, o de otro usuario): para
 probar que no las toca o, con `--limpiar`, que rehace las del alumno.
 
+`test/pruebas-servidor.bats` prueba la batería del servidor (siguiente apartado):
+la lanza contra los mismos simuladores, la interrumpe con las máquinas ya
+creadas y comprueba qué elimina y qué no toca.
+
 Variables de entorno que lee el script (solo para pruebas y desarrollo; todas
 con el prefijo `CI_PROVISION_` para no recoger por accidente las de un alumno):
 `CI_PROVISION_WAIT_TIMEOUT`, `_POLL_SECS`, `_GRACE_SECS`, `_SHUTDOWN_TIMEOUT`,
@@ -144,11 +148,28 @@ y el drop-in de `glusterd`; en los nodos, también que la unidad cargada de
 Para entrar en las máquinas, las fases B, C y D usan una **clave de usar y tirar**:
 la batería la genera al empezar (en `~/.ci-provision-pruebas.XXXXXX`, sin frase
 de paso), se la da a las máquinas con `CI_PROVISION_PUBKEY` y la borra al
-terminar, pase lo que pase. No se usa ninguna clave tuya ni ningún agente SSH:
+terminar, también si se interrumpe. No se usa ninguna clave tuya ni ningún agente SSH:
 si esa clave se filtrara, solo abriría las máquinas de prueba.
 
-Al terminar **no queda ninguna máquina en marcha**: B, C y D eliminan todo lo que
-crean (la D, también si se interrumpe a medias). Variables:
+B, C y D **eliminan lo que crean**, terminen como terminen: también con Ctrl+C o
+si se corta la conexión, y mientras limpian ignoran otro Ctrl+C (espera a que
+acaben). Lo hacen con `--eliminar` y solo con lo que ha creado esa ejecución: con
+`LIMPIAR=1`, si se interrumpe antes de sustituir tus nodos, siguen como estaban.
+La B empieza eliminando lo que hubiera con los nombres `pruebas1`,
+`pruebasgluster` y `pruebasub`, y se detiene si no puede. Si al salir queda algo,
+la batería lo dice y da la orden para eliminarlo. Lo que no puede evitar es que
+queden máquinas en marcha si la batería muere de golpe (`kill -9`) o el servidor
+se apaga; en ese caso, elimínalas tú, con `--prefijo` si usaste `PREFIJO`:
+
+```bash
+bash ci-provision.sh --eliminar pruebas1 pruebasgluster pruebasub
+bash ci-provision.sh --eliminar server1 server2 server3 server4 gluster-base
+```
+
+La segunda orden elimina también tus `server1`..`4` si los tienes con esos
+nombres: mira antes `--listar`.
+
+Variables:
 
 - `LIMPIAR=1`: en la fase C, pasa `--limpiar` al script si ya existen
   `server1`..`4` o `gluster-base` (el script enumera qué borra). En la fase D,

@@ -149,6 +149,13 @@ case "$cmd" in
         echo "error: failed to get domain '$1'" >&2
         exit 1 ;;
 
+    domuuid)
+        # Uno por máquina: si se elimina y se crea otra con el mismo nombre, cambia
+        existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+        [[ -f "$(dom_dir "$1")/uuid" ]] || echo "$RANDOM-$RANDOM-$RANDOM-$RANDOM" > "$(dom_dir "$1")/uuid"
+        cat "$(dom_dir "$1")/uuid"
+        exit 0 ;;
+
     net-list)
         cat "$S/redes.txt" 2>/dev/null
         exit 0 ;;

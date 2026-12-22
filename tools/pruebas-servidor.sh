@@ -1,7 +1,7 @@
 #!/bin/bash
 # Batería de pruebas de ci-provision.sh en un servidor de la asignatura.
 # Ejecuta el script de verdad contra libvirt y comprueba el resultado, también
-# por dentro de las máquinas (por SSH, con tu clave).
+# por dentro de las máquinas (por SSH, con una clave de usar y tirar).
 #
 # Uso, desde cualquier directorio:
 #   bash tools/pruebas-servidor.sh a        Fase A: validaciones. NO crea nada.
@@ -17,7 +17,10 @@
 #                    exista (sin ella, la batería se detiene antes de crear nada).
 #   CONSERVAR=1      No eliminar las máquinas de prueba ni el clúster al terminar
 #                    (como la clave de pruebas se borra, solo se podrá entrar en
-#                    ellas por consola). Sin ella, no queda nada en marcha.
+#                    ellas por consola). Sin ella, cada fase elimina lo que ha
+#                    creado, también si se interrumpe con Ctrl+C o se corta la
+#                    conexión. No puede hacerlo si la batería muere de golpe
+#                    (kill -9) o el servidor se apaga: usa entonces --eliminar.
 #   SIN_MYSQL=1      En la fase C, omitir la prueba de MySQL en Podman (unos 3 min).
 #   PREFIJO=xxx      En las fases C y D, crear el clúster como xxx-server1..4 (con
 #                    --prefijo), para no chocar con tus máquinas server1..4.
@@ -193,14 +196,103 @@ ip_del_resumen() {
     sed -n 's/^IP           : \([0-9.]*\).*/\1/p' <<< "$1" | head -1
 }
 
-# Elimina una máquina de prueba y sus discos (solo por nombre exacto)
-elimina_maquina() {
-    local maq="$1" u
-    virsh destroy  "${USUARIO}-${maq}" >/dev/null 2>&1
-    virsh undefine "${USUARIO}-${maq}" --snapshots-metadata --managed-save --checkpoints-metadata >/dev/null 2>&1
-    rm -f "$SILO/${maq}.qcow2"
-    for u in vdb vdc vdd vde vdf vdg vdh; do rm -f "$SILO/${maq}-${u}.qcow2"; done
-    rm -rf "$SILO/cloudinit-${USUARIO}-${maq}" "$SILO/cloudinit-${USUARIO}-${maq}.dry-run" "$SILO/cloudinit-${USUARIO}-${maq}.apartado"
+########################################
+# Eliminar lo que crea la batería
+########################################
+# Cada fase anota aquí lo que va a crear, antes de crearlo. Al salir, termine
+# como termine, limpieza_pendiente elimina lo que quede con --eliminar, que
+# decide qué se puede borrar. Lo que ya existía y sigue siendo lo mismo no se toca.
+PENDIENTE=()          # nombres cortos (pruebas1, server1, gluster-base...)
+PENDIENTE_PREFIJO=""  # el de --prefijo, si la fase lo usa
+PENDIENTE_ANTES=()    # para cada nombre, su huella antes de crear nada
+
+pd_pendiente() { echo "${PENDIENTE_PREFIJO:-$USUARIO}-$1"; }
+disco_pendiente() { echo "$SILO/${PENDIENTE_PREFIJO:+$PENDIENTE_PREFIJO-}$1.qcow2"; }
+
+# Lo que distingue a una máquina de otra posterior con el mismo nombre: su UUID.
+# Sin máquina (una imagen base), el fichero: el inodo solo no basta, porque el
+# sistema lo puede volver a usar
+huella() {   # NOMBRE
+    local uuid disco
+    uuid="$(virsh domuuid "$(pd_pendiente "$1")" 2>/dev/null)"
+    disco="$(disco_pendiente "$1")"
+    if [[ -n "${uuid//[[:space:]]/}" ]]; then
+        echo "uuid ${uuid//[[:space:]]/}"
+    elif [[ -e "$disco" ]]; then
+        echo "disco $(ls -i "$disco" | awk '{print $1}') $(date -r "$disco" +%s)"
+    fi
+}
+
+anotar_pendiente() {   # PREFIJO NOMBRE...
+    local m
+    PENDIENTE_PREFIJO="$1"; shift
+    PENDIENTE_ANTES=()
+    for m in "$@"; do PENDIENTE_ANTES+=( "$(huella "$m")" ); done
+    PENDIENTE=( "$@" )
+}
+
+# Rellena QUEDAN con los nombres anotados de los que queda la máquina o algún
+# disco, sin contar lo que ya existía
+QUEDAN=()
+buscar_quedan() {
+    local i m h
+    QUEDAN=()
+    for i in ${PENDIENTE[@]+"${!PENDIENTE[@]}"}; do
+        m="${PENDIENTE[i]}"; h="$(huella "$m")"
+        if [[ -n "${PENDIENTE_ANTES[i]}" && "$h" == "${PENDIENTE_ANTES[i]}" ]]; then continue; fi
+        if [[ -n "$h" ]] || compgen -G "$(disco_pendiente "$m" | sed 's/\.qcow2$//')-vd?.qcow2" >/dev/null; then
+            QUEDAN+=( "$m" )
+        fi
+    done
+}
+
+orden_eliminar() { echo "      $SCRIPT ${PENDIENTE_PREFIJO:+--prefijo $PENDIENTE_PREFIJO }--eliminar $*"; }
+
+limpieza_pendiente() {
+    local nueva
+    if (( ${#PENDIENTE[@]} == 0 )); then return 0; fi
+    buscar_quedan
+    if [[ -n "${CONSERVAR:-}" ]]; then
+        if (( ${#QUEDAN[@]} > 0 )); then
+            echo
+            info "CONSERVAR=1: se conserva lo que había creado la batería. Para eliminarlo:"
+            orden_eliminar "${QUEDAN[@]}"
+        fi
+        PENDIENTE=()
+        return 0
+    fi
+    if (( ${#QUEDAN[@]} > 0 )); then
+        echo
+        info "se elimina lo que había creado la batería (${QUEDAN[*]}); espera a que termine…"
+        ejecutar_script ${PENDIENTE_PREFIJO:+--prefijo "$PENDIENTE_PREFIJO"} --eliminar "${QUEDAN[@]}" >>"$LOG" 2>&1
+        buscar_quedan
+    fi
+    if ! virsh list --all --name >/dev/null 2>&1; then
+        ko "libvirt no responde: no se puede comprobar si queda algo de ${PENDIENTE[*]}. Míralo con:"
+        echo "      $SCRIPT ${PENDIENTE_PREFIJO:+--prefijo $PENDIENTE_PREFIJO }--listar"
+    elif (( ${#QUEDAN[@]} > 0 )); then
+        ko "OJO: ha quedado sin eliminar: ${QUEDAN[*]} (el motivo, en $LOG). Para eliminarlo:"
+        orden_eliminar "${QUEDAN[@]}"
+    fi
+    # Una imagen base terminada a la que no dio tiempo a ponerle su nombre:
+    # --eliminar no admite nombres con punto
+    nueva="$(disco_pendiente gluster-base.nueva)"
+    if [[ " ${PENDIENTE[*]} " == *" gluster-base "* && -e "$nueva" ]]; then
+        ko "OJO: ha quedado la imagen base provisional. Si no la usa ninguna máquina, elimínala con:"
+        echo "      rm $nueva"
+    fi
+    PENDIENTE=()
+}
+
+# Los directorios de los --dry-run y el que se aparta en B2: al salir se borran
+# los que no existían al empezar
+temporales() { compgen -G "$SILO/cloudinit-*.dry-run"; compgen -G "$SILO/cloudinit-*.apartado"; }
+TEMPORALES_ANTES="$(temporales)"
+borrar_temporales() {
+    local d
+    while IFS= read -r d; do
+        if [[ -n "$d" ]] && ! grep -qxF -- "$d" <<< "$TEMPORALES_ANTES"; then rm -rf "$d"; fi
+    done < <(temporales)
 }
 
 # Pasarela de la red del usuario y una IP libre para las pruebas
@@ -302,15 +394,13 @@ fase_a() {
     comprueba "el --dry-run no ha creado ningún dominio" bash -c "! virsh dominfo '${USUARIO}-pruebas1' >/dev/null 2>&1"
     comprueba "el --dry-run escribe en un directorio .dry-run con permisos 700" \
         bash -c "[ \"\$(stat -c %a '$SILO/cloudinit-${USUARIO}-pruebas1.dry-run')\" = 700 ]"
-    rm -rf "$SILO"/cloudinit-"${USUARIO}"-*.dry-run "$SILO"/cloudinit-demo-*.dry-run "$SILO"/cloudinit-otro-*.dry-run
+    borrar_temporales
 
     echo
     echo "  Revisa a mano estos dos mensajes (deben citar la pasarela y las IPs libres de TU red):"
     ejecutar_script --dry-run pruebas1 "$IP_DHCP" 2>&1 | sed 's/^/    | /'
     echo
     ejecutar_script --dry-run --limpiar --gluster-cluster 2>&1 | sed -n '1,/^$/p' | sed 's/^/    | /'
-    # Los --dry-run dejan sus ficheros en cloudinit-*.dry-run: fuera
-    rm -rf "$SILO"/cloudinit-"${USUARIO}"-*.dry-run "$SILO"/cloudinit-demo-*.dry-run "$SILO"/cloudinit-otro-*.dry-run
 }
 
 ########################################
@@ -319,10 +409,21 @@ fase_a() {
 fase_b() {
     titulo "Fase B: máquinas sueltas"
     descubrir_red
-    elimina_maquina pruebas1
-    elimina_maquina pruebasgluster
-    elimina_maquina pruebasub
     local salida ip inicio
+
+    # Restos de una ejecución anterior con los nombres de las pruebas
+    salida="$(ejecutar_script --eliminar pruebas1 pruebasgluster pruebasub 2>&1)"
+    echo "$salida" >> "$LOG"
+    PENDIENTE_PREFIJO=""
+    PENDIENTE=( pruebas1 pruebasgluster pruebasub )
+    PENDIENTE_ANTES=( "" "" "" )
+    buscar_quedan
+    if (( ${#QUEDAN[@]} > 0 )); then
+        PENDIENTE=()     # no lo ha creado esta ejecución
+        echo "  No se ha podido eliminar todo lo que hay con los nombres de las pruebas:"
+        echo "$salida" | sed 's/^/    | /'
+        exit 1
+    fi
 
     # ---------- B1: DHCP ----------
     titulo "B1: pruebas1 con DHCP (Ubuntu 24.04, la imagen por defecto)"
@@ -502,11 +603,9 @@ fase_b() {
         comprueba "sus ficheros cloud-init eliminados" bash -c "[ ! -d $SILO/cloudinit-${USUARIO}-pruebas1 ]"
     fi
 
+    limpieza_pendiente
     if [[ -z "${CONSERVAR:-}" ]]; then
-        elimina_maquina pruebas1
-        elimina_maquina pruebasgluster
-        elimina_maquina pruebasub
-        info "máquinas de prueba eliminadas (CONSERVAR=1 para mantenerlas)"
+        info "fin de la fase B (CONSERVAR=1 para mantener las máquinas de prueba)"
     else
         echo
         info "Queda ${USUARIO}-pruebas1 tal como la dejó B3 (Debian, --ssh-pass Prueba123, --no-root, --no-virt-viewer). A mano:"
@@ -561,6 +660,7 @@ fase_c() {
 
     # ---------- C1: el clúster por defecto (base Noble, 3 discos por nodo) ----------
     titulo "C1: --gluster-cluster (base desde la imagen de Ubuntu, 3 discos por nodo)"
+    anotar_pendiente "${PREFIJO:-}" server1 server2 server3 server4 gluster-base
     inicio=$SECONDS
     salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} ${extra[@]+"${extra[@]}"} --gluster-cluster ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
     echo "$salida" >> "$LOG"
@@ -671,33 +771,20 @@ fase_c() {
     # ---------- Limpieza ----------
     echo
     if [[ -n "${CONSERVAR:-}" ]]; then
-        info "CONSERVAR=1: el clúster se conserva. Para eliminarlo:"
-        echo "      $SCRIPT ${PREFIJO:+--prefijo $PREFIJO }--eliminar server1 server2 server3 server4 gluster-base"
         info "OJO: la clave de pruebas se borra al terminar; solo podrás entrar por consola (root / s1st3mas)"
     else
         salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --eliminar server1 server2 server3 server4 gluster-base 2>&1)"; rc=$?
         echo "$salida" >> "$LOG"
         [[ $rc == 0 ]] && ok "clúster eliminado con --eliminar" || ko "--eliminar del clúster: código $rc"
         comprueba "no queda ningún nodo ni la base" bash -c "! virsh list --all --name | grep -qE '^${PD}-(server[1-4]|gluster-base)$' && [ ! -e '$SILO/${PF}gluster-base.qcow2' ]"
-        info "clúster eliminado (CONSERVAR=1 para mantenerlo)"
+        info "fin de la fase C (CONSERVAR=1 para mantener el clúster)"
     fi
+    limpieza_pendiente
 }
 
 ########################################
 # Fase D: --examen-glusterfs (la infraestructura de los controles)
 ########################################
-
-# Lo que la fase D ha creado y todavía no ha eliminado: lo elimina al salir,
-# también si la batería se interrumpe a medias
-D_PENDIENTE=()
-limpieza_pendiente() {
-    if (( ${#D_PENDIENTE[@]} > 0 )) && [[ -z "${CONSERVAR:-}" ]]; then
-        echo
-        echo "  · eliminando lo que había creado la fase D…"
-        ejecutar_script "${D_PENDIENTE[@]}" >>"$LOG" 2>&1
-    fi
-    D_PENDIENTE=()
-}
 
 # Espera a que un nodo arrancado responda por SSH en su IP
 espera_ssh() {   # DOMINIO IP
@@ -749,7 +836,7 @@ fase_d() {
 
     # ---------- D1: la infraestructura, de cero ----------
     titulo "D1: --examen-glusterfs"
-    D_PENDIENTE=( ${PO[@]+"${PO[@]}"} --eliminar server1 server2 server3 server4 gluster-base )
+    anotar_pendiente "${PREFIJO:-}" server1 server2 server3 server4 gluster-base
     inicio=$SECONDS
     salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
     echo "$salida" >> "$LOG"
@@ -874,16 +961,14 @@ fase_d() {
     # ---------- Limpieza ----------
     echo
     if [[ -n "${CONSERVAR:-}" ]]; then
-        info "CONSERVAR=1: la infraestructura se conserva. Para eliminarla:"
-        echo "      $SCRIPT ${PREFIJO:+--prefijo $PREFIJO }--eliminar server1 server2 server3 server4 gluster-base"
         info "OJO: la clave de pruebas se borra al terminar; solo podrás entrar por consola (root / s1st3mas)"
     else
-        salida="$(ejecutar_script "${D_PENDIENTE[@]}" 2>&1)"; rc=$?
+        salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --eliminar server1 server2 server3 server4 gluster-base 2>&1)"; rc=$?
         echo "$salida" >> "$LOG"
         [[ $rc == 0 ]] && ok "infraestructura eliminada con --eliminar (nodos con instantánea incluidos)" || ko "--eliminar: código $rc"
         comprueba "no queda ningún nodo ni la base" bash -c "! virsh list --all --name | grep -qE '^${PD}-(server[1-4]|gluster-base)$' && [ ! -e '$SILO/${PF}gluster-base.qcow2' ] && [ ! -e '$SILO/${PF}server1-vdh.qcow2' ]"
     fi
-    D_PENDIENTE=()
+    limpieza_pendiente
 }
 
 ########################################
@@ -891,13 +976,23 @@ fase_d() {
 ########################################
 [[ -f "$SCRIPT" ]] || { echo "No encuentro $SCRIPT"; exit 1; }
 
-# Clave de usar y tirar para entrar en las máquinas de prueba (fases B, C y D).
-# Se borra al salir, pase lo que pase (también con Ctrl+C).
+# Al salir, también con Ctrl+C o si se corta la conexión, se elimina lo que haya
+# creado la batería y se borra la clave. Desde la primera señal se ignoran las
+# demás, también en lo que se lanza para limpiar. PIPE: sin terminal, un corte de
+# la conexión se nota al escribir.
 CLAVE_DIR=""
+al_salir() {
+    trap '' INT TERM HUP PIPE
+    limpieza_pendiente
+    borrar_temporales
+    if [[ -n "$CLAVE_DIR" ]]; then rm -rf "$CLAVE_DIR"; fi
+}
+trap al_salir EXIT
+trap 'trap "" INT TERM HUP PIPE; exit 130' INT TERM HUP PIPE
+
+# Clave de usar y tirar para entrar en las máquinas de prueba (fases B, C y D)
 if [[ "$FASE" != a ]]; then
     CLAVE_DIR="$(mktemp -d "$HOME/.ci-provision-pruebas.XXXXXX")" || { echo "No puedo crear el directorio de la clave de pruebas"; exit 1; }
-    trap 'limpieza_pendiente; rm -rf "$CLAVE_DIR"' EXIT
-    trap 'exit 130' INT TERM HUP
     chmod 700 "$CLAVE_DIR"
     ssh-keygen -q -t ed25519 -N '' -C "ci-provision-pruebas (desechable)" -f "$CLAVE_DIR/clave" || { echo "No puedo generar la clave de pruebas"; exit 1; }
     export CI_PROVISION_PUBKEY="$CLAVE_DIR/clave.pub"
@@ -919,9 +1014,6 @@ case "$FASE" in
     todas) fase_a; fase_b; fase_c; fase_d ;;
     *)     echo "Fase desconocida '$FASE'. Usa: a | b | c | d | todas"; exit 1 ;;
 esac
-
-# El --dry-run con el que se descubre la red deja sus ficheros: fuera
-rm -rf "$SILO/cloudinit-${USUARIO}-pruebas1.dry-run"
 
 echo
 echo "═══ Resultado: $OK correctas, $KO fallidas. Detalle en $LOG ═══"

@@ -35,4 +35,4 @@ bash -n "$OUT"
 chmod +x "$OUT"
 
 echo "✔ Script standalone generado correctamente."
-echo "   Ahora puedes subir 'ci-provision.sh' a tu repositorio (rama main)."
+echo "   Pasa los tests antes de hacer el commit."
