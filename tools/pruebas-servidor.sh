@@ -855,6 +855,22 @@ fase_d() {
     comprueba "no queda el disco provisional ni el dominio de la base" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ] && ! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
     en_vm_es "${GW%.*}.$IPI" "server1 sigue respondiendo" "server1" hostname
 
+    # ---------- D5: repetirla hasta el final, con los nodos de antes encendidos ----------
+    # El camino normal de --limpiar sobre una infraestructura que ya existe: la
+    # base nueva sustituye a la anterior, y los nodos nuevos a los de antes
+    titulo "D5: --examen-glusterfs otra vez, hasta el final: la base y los nodos se sustituyen"
+    inicio=$SECONDS
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
+    echo "$salida" >> "$LOG"
+    info "tiempo total: $(( SECONDS - inicio ))s"
+    [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -20 | sed 's/^/    | /'; }
+    grep -q "Base lista; se elimina lo que había antes" <<< "$salida" && ok "lo de antes se elimina con la base lista" || ko "no dice que lo de antes se elimina con la base lista"
+    comprueba "la base es otro fichero, COW de $NOBLE" bash -c "[ -e '$SILO/${PF}gluster-base.qcow2' ] && [ \"\$(stat -c %i '$SILO/${PF}gluster-base.qcow2')\" != '$inodo_base' ] && [ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
+    comprueba "no queda el disco provisional ni el dominio de la base" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ] && ! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
+    for i in 1 2 3 4; do
+        comprueba "server$i: apagado, con la instantánea estado_inicial y COW de gluster-base.qcow2" bash -c "[ \"\$(virsh domstate ${PD}-server$i)\" = 'shut off' ] && virsh snapshot-list --name ${PD}-server$i | grep -qx estado_inicial && [ \"\$(qemu-img info -U --output=json '$SILO/${PF}server$i.qcow2' | jq -r '.\"backing-filename\"')\" = ${PF}gluster-base.qcow2 ]"
+    done
+
     # ---------- Limpieza ----------
     echo
     if [[ -n "${CONSERVAR:-}" ]]; then
