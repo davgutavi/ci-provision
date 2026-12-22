@@ -2,8 +2,10 @@
 # Conflictos con lo que ya existe, y --limpiar
 #
 # El script siempre crea dominios y discos nuevos. Si alguno de los que va a
-# crear ya existe, se detiene y lo dice; con --limpiar los elimina antes, pero
-# solo exactamente esos: nunca otro dominio ni otro fichero del silo.
+# crear ya existe, se detiene y lo dice; con --limpiar los elimina, pero solo
+# exactamente esos: nunca otro dominio ni otro fichero del silo. Si la orden
+# construye una imagen base GlusterFS, lo que no estorba para construirla se
+# elimina cuando está lista (crear_base_gluster): si falla, se conserva.
 #
 # Aquí están también las comprobaciones que comparten --limpiar, --eliminar y
 # --eliminar-todo para no borrar nunca lo que no se debe:
@@ -344,7 +346,11 @@ $(remedio_ilegible "$f")"
 remedio_ilegible() {   # FICHERO
     local nombre
     nombre="$(basename "$1" .qcow2)"
-    if [[ "$1" == *.qcow2 && "$(basename "$1")" == "${PREFIJO_FICHERO}"* && "$nombre" != *-vd? ]]; then
+    if [[ "$1" == *.nueva.qcow2 ]]; then
+        # --eliminar no admite nombres con puntos
+        printf '%s' "Es una imagen base que no llegó a su nombre definitivo. Si no la usas, elimínala con: rm $1
+Si no sabes arreglarlo, avisa a tu profesor."
+    elif [[ "$1" == *.qcow2 && "$(basename "$1")" == "${PREFIJO_FICHERO}"* && "$nombre" != *-vd? ]]; then
         printf '%s' "Si está dañado y no lo necesitas, elimínalo primero con:
   $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--eliminar ${nombre#"$PREFIJO_FICHERO"}
 Si no sabes arreglarlo, avisa a tu profesor."
@@ -357,11 +363,102 @@ Si no sabes arreglarlo, avisa a tu profesor."
 # Conflictos con lo que el script va a crear
 ########################################
 
-# Con --examen-glusterfs los nombres son fijos. Suele pasar con los nodos del
+# Donde se construye una imagen base GlusterFS hasta que está lista
+# (gluster-base.qcow2 → gluster-base.nueva.qcow2): mientras, la anterior y lo
+# que sale de ella siguen como estaban
+disco_provisional() {   # DISCO
+    local dir="${1%/*}" nombre="${1##*/}"
+    if [[ "$dir" == "$1" ]]; then dir="."; fi
+    if [[ "$nombre" == ?*.* ]]; then
+        echo "$dir/${nombre%.*}.nueva.${nombre##*.}"
+    else
+        echo "$dir/$nombre.nueva"
+    fi
+}
+
+# "DOMINIO DISCO" de la imagen base GlusterFS que va a construir esta orden;
+# falla si no construye ninguna
+base_que_se_construye() {
+    if $CLUSTER && [[ -z "$BASE_OPT" ]]; then
+        echo "${PREFIJO_DOMINIO}-${CLUSTER_BASE} $(disco_base_cluster)"
+    elif $GLUSTERFS; then
+        echo "$VM_NAME $DISCO_MAIN"
+    else
+        return 1
+    fi
+}
+
+# Elimina lo que ya ha aceptado eliminar comprobar_conflictos. Anota cada
+# elemento en cuanto está eliminado (en ELIMINADOS_ANTES o RESTOS_ELIMINADOS) y
+# lo quita de lo que queda para cuando la base esté lista (LUEGO_*): el deshacer
+# dice qué se ha eliminado y qué sigue como estaba.
+#   eliminar_elementos LISTA_DOMINIOS LISTA_FICHEROS LISTA_DONDE_SE_ANOTA
+#   (las tres, por su nombre)
+eliminar_elementos() {
+    local -n _dominios="$1" _ficheros="$2" _anotados="$3"
+    local -a ds=( ${_dominios[@]+"${_dominios[@]}"} ) fs=( ${_ficheros[@]+"${_ficheros[@]}"} )
+    local d f
+    for d in ${ds[@]+"${ds[@]}"}; do
+        SIN_ELIMINAR="$d"
+        SIN_ELIMINAR_EN="$3"
+        virsh destroy "$d" >/dev/null 2>&1 || true
+        if ! undefine_dominio "$d" >/dev/null; then
+            error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
+  virsh destroy $d; $(orden_undefine "$d")"
+        fi
+        SIN_ELIMINAR=""
+        _anotados+=( "dominio $d" )
+        quitar_de_lista LUEGO_DOMINIOS "$d"
+        echo "  ✔ dominio $d eliminado"
+    done
+    for f in ${fs[@]+"${fs[@]}"}; do
+        rm -f "$f"
+        _anotados+=( "disco $f" )
+        quitar_de_lista LUEGO_FICHEROS "$f"
+        echo "  ✔ disco $f eliminado"
+    done
+}
+
+# Antes de eliminar lo que se dejó para cuando la base estuviera lista, se
+# vuelve a comprobar que se puede: han pasado minutos desde la confirmación.
+# Si algo ya no se puede eliminar, no se elimina nada de ello. También se vuelve
+# a leer de qué es copia cada disco: puede haber copias nuevas de la base.
+# Una máquina que ya no existe (la ha eliminado el alumno) sale de la lista.
+comprobar_luego() {   # DISCO_DE_LA_BASE_NUEVA
+    local x msg lista
+    local -a ajenas=()
+    cargar_dominios_vecinos
+    if ! lista="$(virsh list --all --name 2>/dev/null)"; then
+        error_libvirt "qué máquinas hay en el servidor" "Sin eso no se sabe qué se puede eliminar." \
+            virsh list --all --name
+    fi
+    for x in ${LUEGO_DOMINIOS[@]+"${LUEGO_DOMINIOS[@]}"}; do
+        if ! grep -qxF -- "$x" <<< "$lista"; then
+            quitar_de_lista LUEGO_DOMINIOS "$x"
+        elif ! dominio_en_silo "$x"; then
+            ajenas+=( "máquina $x: sus discos no están en tu silo, o no se ha podido comprobar" )
+        fi
+    done
+    RESPALDOS_CARGADOS=false
+    filtrar_borrables ${LUEGO_FICHEROS[@]+"${LUEGO_FICHEROS[@]}"}
+    CONSERVADOS+=( ${ajenas[@]+"${ajenas[@]}"} )
+    if (( ${#CONSERVADOS[@]} > 0 )); then
+        msg="La imagen base nueva está lista, pero ya no se puede eliminar todo lo que había antes:"
+        for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
+        msg+=$'\n'"No se ha eliminado nada de ello: tus máquinas y tus discos siguen como estaban."
+        msg+=$'\n'"La imagen base nueva se conserva como $1."
+        msg+=$'\n'"Mira qué ha cambiado con: $0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }--listar"
+        msg+=$'\n'"Cuando lo resuelvas, repite la orden."
+        error 21 "$msg"
+    fi
+}
+
+# Cómo seguir cuando de un disco que hay que eliminar dependen otros y no vale
+# cambiar de nombre (con --examen-glusterfs son fijos). Suele pasar con los nodos del
 # boletín hechos a mano: si sus discos se llaman de otra forma, --limpiar no
 # los elimina y siguen dependiendo de la imagen base. --eliminar sí, porque
 # borra los discos conectados.
-remedio_examen() {
+remedio_copias() {
     local orden="$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }"
     printf '%s' "Mira qué máquinas tienes y elimina antes, con sus discos, las que usan esos ficheros o sus copias:
   ${orden}--listar
@@ -417,7 +514,7 @@ $remedio"
             msg="Algunos de los discos que este script tendría que crear ya existen y no se pueden eliminar:"
             for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
             if $EXAMEN; then
-                msg+=$'\n'"$(remedio_examen)"
+                msg+=$'\n'"$(remedio_copias)"
             else
                 msg+=$'\n'"Elige otro nombre de máquina (o de disco, con --disco), u otro --prefijo."
             fi
@@ -455,6 +552,68 @@ $remedio"
         error 21 "$msg"
     fi
 
+    # Si la orden construye una imagen base, al empezar solo se elimina lo que
+    # estorba para construirla (el dominio con su nombre y el disco
+    # provisional, restos de una construcción anterior); lo demás, cuando esté
+    # lista (crear_base_gluster): si no llega a estarlo, se conserva
+    local -a ahora_d=() ahora_f=()
+    local base="" base_d="" base_f=""
+    LUEGO_DOMINIOS=()
+    LUEGO_FICHEROS=()
+    if base="$(base_que_se_construye)"; then
+        base_d="${base%% *}"
+        base_f="$(disco_provisional "${base#* }")"
+    fi
+    for d in ${dominios[@]+"${dominios[@]}"}; do
+        # shellcheck disable=SC2034  # eliminar_elementos la recibe por su nombre
+        if [[ -z "$base" || "$d" == "$base_d" ]]; then ahora_d+=( "$d" ); else LUEGO_DOMINIOS+=( "$d" ); fi
+    done
+    for f in ${ficheros[@]+"${ficheros[@]}"}; do
+        if [[ -z "$base" || "$f" == "$base_f" ]]; then ahora_f+=( "$f" ); else LUEGO_FICHEROS+=( "$f" ); fi
+    done
+
+    # La máquina de la base se elimina al empezar. Si su disco tiene ya el nombre
+    # definitivo, es una base que no se terminó: se elimina con ella, para que no
+    # quede como si fuera una base buena. Salvo que haya copias suyas (la máquina
+    # de una base en uso, que sigue definida): entonces espera, como lo demás.
+    if [[ -n "$base" ]] && en_lista "$base_d" ${ahora_d[@]+"${ahora_d[@]}"} &&
+       en_lista "${base#* }" ${LUEGO_FICHEROS[@]+"${LUEGO_FICHEROS[@]}"} &&
+       grep -qxF -- "${base#* }" <<< "$(discos_de_libvirt "$base_d")"; then
+        SOLO_CONSULTA=true filtrar_borrables "${base#* }"
+        local dudoso=false
+        for f in "${LUEGO_FICHEROS[@]}"; do
+            # De un disco ilegible no se sabe si es copia suya
+            if [[ "$f" != "${base#* }" && -n "${ILEGIBLE[$f]+x}" ]]; then dudoso=true; fi
+        done
+        if (( ${#BORRABLES[@]} > 0 )) && ! $dudoso; then
+            ahora_f+=( "${base#* }" )
+            quitar_de_lista LUEGO_FICHEROS "${base#* }"
+        fi
+    fi
+
+    # Lo que se elimina al empezar no puede ser la imagen base de lo que se deja
+    # para después (nodos hechos con --base a partir del disco provisional): si
+    # la base nueva no llegara a estar lista, se quedarían sin ella. Tampoco si
+    # algo de lo que se deja no se puede leer: podría ser copia suya. Los demás
+    # ilegibles del silo ya los ha mirado la comprobación de arriba.
+    if [[ -n "$base" ]] && (( ${#ahora_f[@]} > 0 )); then
+        SOLO_CONSULTA=true filtrar_borrables "${ahora_f[@]}"
+        for f in ${LUEGO_FICHEROS[@]+"${LUEGO_FICHEROS[@]}"}; do
+            # (el disco de la base anterior no es copia del provisional)
+            [[ "$f" != "${base#* }" ]] || continue
+            if [[ -n "${ILEGIBLE[$f]+x}" ]]; then
+                CONSERVADOS+=( "$(basename "$f"): no se puede leer, y podría ser copia de $(basename "$base_f")" )
+            fi
+        done
+        if (( ${#CONSERVADOS[@]} > 0 )); then
+            local msg="Para construir la imagen base hay que eliminar antes un disco del que dependen, o pueden depender, otros:"
+            for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
+            error 21 "$msg
+No se ha eliminado nada: tus máquinas y tus discos siguen como estaban.
+$(remedio_copias)"
+        fi
+    fi
+
     if $EXAMEN; then
         echo "$OPCION_EXAMEN: se van a eliminar estos elementos (y solo estos):"
     else
@@ -462,6 +621,13 @@ $remedio"
     fi
     for d in ${dominios[@]+"${dominios[@]}"}; do echo "  dominio  $d"; done
     for f in ${ficheros[@]+"${ficheros[@]}"}; do echo "  disco    $f"; done
+    if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+        echo "  (se eliminan cuando la base nueva esté lista: si no llega a estarlo, se conservan)"
+        if (( ${#ahora_d[@]} + ${#ahora_f[@]} > 0 )); then
+            local -a primero=( ${ahora_d[@]+"${ahora_d[@]}"} ${ahora_f[@]+"${ahora_f[@]##*/}"} )
+            echo "  (menos estos, que se eliminan al empezar: ${primero[*]})"
+        fi
+    fi
     if $EXAMEN && (( ${#dominios[@]} > 0 )); then
         echo "OJO: se pierde todo lo que hayas hecho en esas máquinas (p.ej., el boletín 2)."
     fi
@@ -469,6 +635,8 @@ $remedio"
     if $DRY_RUN; then
         echo "  (--dry-run: no se elimina nada)"
         echo
+        LUEGO_DOMINIOS=()
+        LUEGO_FICHEROS=()
         return 0
     fi
 
@@ -482,20 +650,11 @@ $remedio"
         SALIDA_CONTROLADA=true
         exit 0
     fi
-    ELIMINADO_ANTES=true
 
-    for d in ${dominios[@]+"${dominios[@]}"}; do
-        virsh destroy "$d" >/dev/null 2>&1 || true
-        if ! undefine_dominio "$d" >/dev/null; then
-            error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
-  virsh destroy $d; $(orden_undefine "$d")"
-        fi
-        echo "  ✔ dominio $d eliminado"
-    done
-
-    for f in ${ficheros[@]+"${ficheros[@]}"}; do
-        rm -f "$f"
-        echo "  ✔ disco $f eliminado"
-    done
+    if [[ -n "$base" ]]; then
+        eliminar_elementos ahora_d ahora_f RESTOS_ELIMINADOS
+    else
+        eliminar_elementos ahora_d ahora_f ELIMINADOS_ANTES
+    fi
     echo
 }

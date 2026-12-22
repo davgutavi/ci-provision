@@ -211,6 +211,7 @@ asistente_maquina() {   # basica | extra (IP .2 sugerida y discos extra marcados
 
 asistente_cluster() {
     local base sel usar_base=false
+    local texto_limpiar="Eliminar lo que ya exista, con la base nueva lista"
     local -a args=( --gluster-cluster )
 
     base="$(disco_base_cluster)"
@@ -218,6 +219,7 @@ asistente_cluster() {
         if wt --yesno "Ya tienes $(basename "$base") en el silo."$'\n¿Quieres usarla como imagen base, sin volver a construirla?' 10 70; then
             args+=( --base "$(basename "$base")" )
             usar_base=true
+            texto_limpiar="Eliminar antes los nodos si ya existen"
         fi
     fi
     if ! $usar_base; then
@@ -226,7 +228,7 @@ asistente_cluster() {
     fi
 
     sel="$(wt --checklist $'Opciones (marca con la barra espaciadora):' 15 78 5 \
-        limpiar             "Eliminar antes los nodos y la imagen base si ya existen" off \
+        limpiar             "$texto_limpiar" off \
         discos-crea-entorno "${#UNIDADES_POSIBLES_NODO[@]} discos por nodo (vdb..vdh), como crea-entorno.sh" off \
         ssh-pass            "Contraseña para administrador y SSH por contraseña" off \
         no-root             "No habilitar al usuario root" off \
@@ -246,7 +248,7 @@ asistente_base() {
     nombre_valido_asistente "$nombre" || return 0
     elegir_imagen_gluster || return 0
     args+=( ${IMAGEN_ARGS[@]+"${IMAGEN_ARGS[@]}"} )
-    if wt --defaultno --yesno $'Si ya existe una máquina o un disco con ese nombre,\n¿eliminarlos antes (--limpiar)?' 9 70; then
+    if wt --defaultno --yesno $'Si ya existe una máquina o un disco con ese nombre,\n¿eliminarlos (--limpiar)? La imagen anterior se elimina\ncuando la nueva está lista.' 10 70; then
         args+=( --limpiar )
     fi
     args+=( "$nombre" )

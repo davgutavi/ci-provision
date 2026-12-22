@@ -1951,6 +1951,376 @@ PY
     [ ! -e "$SILO/server1.qcow2" ]
 }
 
+# Con --limpiar, lo que ya existe se elimina cuando la imagen base nueva está
+# lista: si no llega a estarlo, todo sigue como estaba
+nodos_y_base_siguen() {
+    local h
+    for h in server1 server2 server3 server4; do
+        dominio_existe "${USUARIO}-$h"
+        [ -e "$SILO/$h.qcow2" ] && [ -e "$SILO/$h-vdb.qcow2" ]
+        [ "$(qinfo "$SILO/$h.qcow2" '."backing-filename"')" = gluster-base.qcow2 ]
+    done
+    [ "$(qinfo "$SILO/gluster-base.qcow2" '."backing-filename"')" = noble-server-cloudimg-amd64.img ]
+}
+
+@test "--limpiar --gluster-cluster: si cloud-init falla en la base nueva, los nodos y la base de antes siguen; al repetir, se sustituyen" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    local inodo_antes
+    inodo_antes="$(ls -i "$SILO/gluster-base.qcow2" | awk '{print $1}')"
+
+    MOCK_CI_RESULT_DE="${USUARIO}-gluster-base:error" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 71
+    assert_output --partial "(se eliminan cuando la base nueva esté lista: si no llega a estarlo, se conservan)"
+    refute_output --partial "dominio ${USUARIO}-server1 eliminado"
+    nodos_y_base_siguen
+    # La base nueva, a medias, se conserva para examinarla con su nombre provisional
+    dominio_existe "${USUARIO}-gluster-base"
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+    assert_output --partial "; rm $SILO/gluster-base.nueva.qcow2"
+
+    # Al repetir, lo que quedó de la base a medias se elimina al empezar, y lo
+    # demás cuando la base nueva está lista
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    assert_output --partial "disco    $SILO/gluster-base.nueva.qcow2"
+    [[ "$output" == *"→ Base lista; se elimina lo que había antes:"*"✔ dominio ${USUARIO}-server1 eliminado"*"Fase 2 de 2"* ]]
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+    [ "$(ls -i "$SILO/gluster-base.qcow2" | awk '{print $1}')" != "$inodo_antes" ]
+    nodos_y_base_siguen
+}
+
+@test "--limpiar --gluster-cluster: si se agota la espera de la base nueva, error 70, lo de antes sigue y no queda el disco provisional" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 70
+    nodos_y_base_siguen
+    refute dominio_existe "${USUARIO}-gluster-base"
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+    assert_output --partial "(nada que existiera antes de ejecutar el script se ha tocado)"
+}
+
+@test "--limpiar --gluster-cluster: un Ctrl+C mientras se construye la base nueva deja lo de antes como estaba" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    MOCK_VIRT_INSTALL_CTRL_C=1 run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure
+    nodos_y_base_siguen
+    refute dominio_existe "${USUARIO}-gluster-base"
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--examen-glusterfs: si la base nueva no llega a estar lista, los nodos siguen con su instantánea estado_inicial" {
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 70
+    local h
+    for h in server1 server2 server3 server4; do
+        dominio_existe "${USUARIO}-$h"
+        [ -e "$MOCK_STATE/dominios/${USUARIO}-$h/instantanea-estado_inicial" ]
+        [ -e "$SILO/$h-vdh.qcow2" ]
+    done
+    [ -e "$SILO/gluster-base.qcow2" ]
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+    assert_output --partial "(nada que existiera antes de ejecutar el script se ha tocado)"
+    refute_output --partial "se eliminó al empezar"
+}
+
+@test "--dry-run --limpiar del clúster avisa de que lo de antes se elimina con la base nueva lista; con --base, no" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    run bash "$SCRIPT" --dry-run --limpiar --gluster-cluster
+    assert_success
+    assert_output --partial "(se eliminan cuando la base nueva esté lista: si no llega a estarlo, se conservan)"
+    assert_output --partial "(--dry-run: no se elimina nada)"
+    nodos_y_base_siguen
+    run bash "$SCRIPT" --dry-run --limpiar --gluster-cluster --base gluster-base.qcow2
+    assert_success
+    refute_output --partial "se eliminan cuando la base nueva esté lista"
+}
+
+@test "--limpiar --gluster-cluster: si lo de antes deja de poder eliminarse mientras se construye la base, no se elimina nada de ello" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    # Otra máquina empieza a usar un disco de server2 mientras se construye la base
+    rm -f "$MOCK_STATE/undefine_otra_hecha"
+    MOCK_UNDEFINE_DEFINE="otra:$SILO/server2-vdc.qcow2" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 21
+    assert_output --partial "server2-vdc.qcow2: lo usa la máquina 'otra'"
+    refute_output --partial "dominio ${USUARIO}-server1 eliminado"
+    nodos_y_base_siguen
+    # La base nueva ya estaba terminada: se conserva con su nombre provisional
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+    assert_output --partial "gluster-base.nueva.qcow2"
+}
+
+@test "--limpiar --glusterfs: si la imagen base nueva falla, la anterior sigue; si sale bien, la sustituye" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    local inodo_antes
+    inodo_antes="$(ls -i "$SILO/gluster-base.qcow2" | awk '{print $1}')"
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" --si --limpiar --glusterfs gluster-base </dev/null
+    assert_failure 70
+    [ "$(ls -i "$SILO/gluster-base.qcow2" | awk '{print $1}')" = "$inodo_antes" ]
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+    run bash "$SCRIPT" --si --limpiar --glusterfs gluster-base </dev/null
+    assert_success
+    [[ "$output" == *"→ Base lista; se elimina lo que había antes:"*"✔ disco $SILO/gluster-base.qcow2 eliminado"* ]]
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+    [ "$(ls -i "$SILO/gluster-base.qcow2" | awk '{print $1}')" != "$inodo_antes" ]
+}
+
+@test "--limpiar --gluster-cluster: una copia de la base de antes hecha mientras se construye la nueva impide eliminarla" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    rm -f "$MOCK_STATE/undefine_otra_hecha"
+    MOCK_UNDEFINE_COPIA="$SILO/otra.qcow2:gluster-base.qcow2" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 21
+    assert_output --partial "gluster-base.qcow2: es la imagen base de otra.qcow2, que se conserva"
+    refute_output --partial "dominio ${USUARIO}-server1 eliminado"
+    assert_output --partial "la imagen base gluster-base.nueva.qcow2 ya estaba terminada y se conserva"
+    nodos_y_base_siguen
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: el disco de una base a medias se elimina al empezar, no se guarda como una base buena" {
+    MOCK_CI_RESULT_DE="${USUARIO}-gluster-base:error" run bash "$SCRIPT" --gluster-cluster
+    assert_failure 71
+    [ -e "$SILO/gluster-base.qcow2" ]
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 70
+    assert_output --partial "    disco $SILO/gluster-base.qcow2"
+    refute_output --partial "no se recupera"
+    [ ! -e "$SILO/gluster-base.qcow2" ]
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: si la máquina de la base sigue definida y los nodos son copias de su disco, el disco se conserva hasta que la nueva está lista" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    definir_dominio "${USUARIO}-gluster-base" "shut off" "$SILO/gluster-base.qcow2"
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 70
+    nodos_y_base_siguen
+    definir_dominio "${USUARIO}-gluster-base" "shut off" "$SILO/gluster-base.qcow2"
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    nodos_y_base_siguen
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: si los discos de los nodos no se pueden leer, el de la máquina de la base no se elimina al empezar" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    definir_dominio "${USUARIO}-gluster-base" "shut off" "$SILO/gluster-base.qcow2"
+    chmod 000 "$SILO"/server[1-4].qcow2
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 70
+    [ -e "$SILO/gluster-base.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: si eliminas un nodo de antes en otra terminal mientras se construye la base, la orden sigue" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    rm -f "$MOCK_STATE/undefine_otra_hecha"
+    MOCK_UNDEFINE_ELIMINA="${USUARIO}-server2" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    nodos_y_base_siguen
+}
+
+@test "--limpiar --gluster-cluster: si mientras se construye la base un nodo pasa a tener sus discos fuera del silo, no se elimina nada de lo de antes" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    rm -f "$MOCK_STATE/undefine_otra_hecha"
+    MOCK_UNDEFINE_DEFINE="${USUARIO}-server3:/home/otro/imagenesMV/server3.qcow2" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 21
+    assert_output --partial "máquina ${USUARIO}-server3: sus discos no están en tu silo"
+    refute_output --partial "dominio ${USUARIO}-server1 eliminado"
+    dominio_existe "${USUARIO}-server1"
+    dominio_existe "${USUARIO}-server3"
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: si falla un nodo nuevo, lo de antes ya está eliminado entero y así lo dice" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    rm -f "$MOCK_STATE/virt_install_n"
+    MOCK_VIRT_INSTALL_FALLA_EN=3 run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure
+    assert_output --partial "    dominio ${USUARIO}-server4"
+    refute_output --partial "no se ha llegado a eliminar"
+    refute_output --partial "Lo demás que existía antes"
+}
+
+@test "--limpiar de una máquina: si la nueva no se puede crear, dice que la de antes ya se ha eliminado" {
+    run bash "$SCRIPT" server1
+    assert_success
+    rm -f "$MOCK_STATE/virt_install_n"
+    MOCK_VIRT_INSTALL_FALLA_EN=1 run bash "$SCRIPT" --si --limpiar server1 </dev/null
+    assert_failure
+    assert_output --partial "ya se ha eliminado lo que existía antes (no se recupera):"
+    assert_output --partial "    dominio ${USUARIO}-server1"
+}
+
+@test "--limpiar: si se interrumpe cuando la máquina ya está eliminada, no dice que sigue" {
+    run bash "$SCRIPT" server1
+    assert_success
+    MOCK_UNDEFINE_SENAL=INT run bash "$SCRIPT" --si --limpiar server1 </dev/null
+    assert_failure 130
+    refute dominio_existe "${USUARIO}-server1"
+    refute_output --partial "no se ha llegado a eliminar"
+    assert_output --partial "    dominio ${USUARIO}-server1"
+}
+
+@test "--limpiar --gluster-cluster: si la base de antes desaparece antes de construir la nueva, la nueva no se pierde" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    # Queda la máquina de una base a medias: se elimina al empezar, y en ese
+    # momento el alumno borra la base de antes en otra terminal
+    MOCK_CI_RESULT_DE="${USUARIO}-gluster-base:error" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 71
+    rm -f "$MOCK_STATE/undefine_otra_hecha"
+    MOCK_UNDEFINE_BORRA="$SILO/gluster-base.qcow2" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    nodos_y_base_siguen
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: no elimina al empezar un disco provisional del que son copia los nodos" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    # Una base terminada que se conservó con su nombre provisional, y los nodos
+    # hechos a partir de ella
+    rm -f "$MOCK_STATE/undefine_otra_hecha"
+    MOCK_UNDEFINE_DEFINE="otra:$SILO/server2-vdc.qcow2" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 21
+    rm -rf "$MOCK_STATE/dominios/otra"
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster --base gluster-base.nueva.qcow2 </dev/null
+    assert_success
+
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 21
+    assert_output --partial "gluster-base.nueva.qcow2: es la imagen base de server"
+    assert_output --partial "--eliminar MAQUINA"
+    refute_output --partial "✔"
+    local h
+    for h in server1 server2 server3 server4; do
+        dominio_existe "${USUARIO}-$h"
+        [ "$(qinfo "$SILO/$h.qcow2" '."backing-filename"')" = gluster-base.nueva.qcow2 ]
+    done
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+
+    # Lo que dice el mensaje funciona
+    run bash "$SCRIPT" --si --eliminar server1 server2 server3 server4 </dev/null
+    assert_success
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    nodos_y_base_siguen
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: con un disco provisional de antes y el disco de un nodo ilegible, no elimina nada y dice cómo seguir" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    MOCK_CI_RESULT_DE="${USUARIO}-gluster-base:error" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 71
+    assert_output --partial "Lo que ya tenías (las demás máquinas y sus discos) sigue como estaba."
+    chmod 000 "$SILO/server1-vdc.qcow2"
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 21
+    assert_output --partial "server1-vdc.qcow2: no se puede leer, y podría ser copia de gluster-base.nueva.qcow2"
+    assert_output --partial "--eliminar MAQUINA"
+    refute_output --partial "✔"
+    nodos_y_base_siguen
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+    # Lo que dice el mensaje funciona
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    nodos_y_base_siguen
+}
+
+@test "--limpiar --gluster-cluster: si un nodo de antes no se puede eliminar, dice qué se ha eliminado, qué sigue y dónde queda la base nueva" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    MOCK_UNDEFINE_FALLA_DE="${USUARIO}-server3" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 21
+    assert_output --partial "No se ha podido eliminar el dominio '${USUARIO}-server3'"
+    assert_output --partial "la imagen base gluster-base.nueva.qcow2 ya estaba terminada y se conserva"
+    assert_output --partial "    dominio ${USUARIO}-server1"
+    assert_output --partial "    dominio ${USUARIO}-server2"
+    refute_output --partial "    dominio ${USUARIO}-server4"
+    assert_output --partial "al repetir la orden se elimina y se vuelve a construir"
+    refute_output --partial "puedes reutilizarla"
+    assert_output --partial "La máquina '${USUARIO}-server3' no se ha llegado a eliminar"
+    assert_output --partial "Lo demás que existía antes sigue como estaba."
+    refute_output --partial "nada que existiera antes"
+    [ -e "$SILO/gluster-base.qcow2" ]
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+    # Al repetir la orden, termina
+    run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_success
+    nodos_y_base_siguen
+}
+
+@test "--limpiar: si la máquina no se puede eliminar, dice que puede haber quedado apagada y conserva su disco" {
+    run bash "$SCRIPT" server1
+    assert_success
+    MOCK_UNDEFINE_FALLA_DE="${USUARIO}-server1" run bash "$SCRIPT" --si --limpiar server1 </dev/null
+    assert_failure 21
+    assert_output --partial "La máquina '${USUARIO}-server1' no se ha llegado a eliminar"
+    refute_output --partial "Deshaciendo"
+    [ -e "$SILO/server1.qcow2" ]
+}
+
+@test "--limpiar --gluster-cluster: un Ctrl+C al eliminar lo de antes dice dónde queda la base nueva" {
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    MOCK_CORTA="destroy:INT" run bash "$SCRIPT" --si --limpiar --gluster-cluster </dev/null
+    assert_failure 130
+    assert_output --partial "Interrumpido por el usuario."
+    assert_output --partial "la imagen base gluster-base.nueva.qcow2 ya estaba terminada y se conserva"
+    assert_output --partial "La máquina '${USUARIO}-server1' no se ha llegado a eliminar"
+    refute_output --partial "nada que existiera antes"
+    nodos_y_base_siguen
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+}
+
+@test "--examen-glusterfs: si solo se han eliminado restos de una base a medias, el deshacer no dice que se ha perdido lo de antes" {
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    MOCK_CI_RESULT_DE="${USUARIO}-gluster-base:error" run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 71
+    assert_output --partial "Lo que ya tenías (las demás máquinas y sus discos) sigue como estaba."
+    assert_output --partial "OJO: la imagen base no ha quedado bien y no se ha creado ningún nodo nuevo. Repite la orden:"
+    refute_output --partial "ha quedado a medias"
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=3 run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_failure 70
+    assert_output --partial "(menos estos, que se eliminan al empezar: ${USUARIO}-gluster-base gluster-base.nueva.qcow2)"
+    assert_output --partial "De lo que existía antes solo se ha eliminado lo que estorbaba para construir la imagen base:"
+    assert_output --partial "    disco $SILO/gluster-base.nueva.qcow2"
+    assert_output --partial "Lo demás que existía antes sigue como estaba."
+    refute_output --partial "no se recupera"
+    refute_output --partial "desde cero"
+    dominio_existe "${USUARIO}-server1"
+    [ -e "$MOCK_STATE/dominios/${USUARIO}-server1/instantanea-estado_inicial" ]
+}
+
+@test "--limpiar --glusterfs: si cloud-init falla en la base nueva, al repetir se rehace y no queda el disco provisional" {
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    MOCK_CI_RESULT_DE="${USUARIO}-gluster-base:error" run bash "$SCRIPT" --si --limpiar --glusterfs gluster-base </dev/null
+    assert_failure 71
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+    run bash "$SCRIPT" --si --limpiar --glusterfs gluster-base </dev/null
+    assert_success
+    [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+    [ -e "$SILO/gluster-base.qcow2" ]
+}
+
 @test "clúster con --no-wait: espera a la base pero no a los nodos" {
     run bash "$SCRIPT" --no-wait --gluster-cluster
     assert_success
@@ -2847,7 +3217,9 @@ XML
 # orden, sin lo que cambia en cada ejecución
 huella() {
     ( cd "$SILO" && ls && cat cloudinit-*/* ) | grep -v "instance-id"
-    grep "^virt-install" "$MOCK_STATE/log"
+    # Si ya había una base, la nueva se construye con un nombre provisional y
+    # al final pasa a llamarse como la anterior: el resultado es el mismo
+    grep "^virt-install" "$MOCK_STATE/log" | sed 's/gluster-base\.nueva\.qcow2/gluster-base.qcow2/g'
 }
 
 @test "--examen-glusterfs: cuatro nodos con siete discos, tres formateados" {
@@ -3353,14 +3725,19 @@ huella() {
     assert_failure
     assert_output --partial "disco $SILO/gluster-base.qcow2 eliminado"
     refute_output --partial "OJO: se pierde"
-    assert_output --partial "lo que existía antes se eliminó al empezar"
+    assert_output --partial "Como se te avisó, ya se ha eliminado lo que existía antes (no se recupera):"
+    assert_output --partial "    disco $SILO/gluster-base.qcow2"
+    assert_output --partial "Repite la orden para crearlo de nuevo, desde cero."
     refute_output --partial "nada que existiera antes"
-    # Con la orden larga, el rollback de siempre
+    refute_output --partial "Lo demás que existía antes"
+    # Con la orden larga, igual: la base anterior se eliminó cuando la nueva estuvo lista
     rm "$MOCK_STATE/virt_install_n"
     MOCK_VIRT_INSTALL_FALLA_EN=3 run bash "$SCRIPT" --si --limpiar --gluster-cluster --discos-nodo 7 </dev/null
     assert_failure
     assert_output --partial "puedes reutilizarla con --base gluster-base.qcow2"
-    assert_output --partial "(nada que existiera antes de ejecutar el script se ha tocado)"
+    assert_output --partial "Como se te avisó, ya se ha eliminado lo que existía antes (no se recupera):"
+    assert_output --partial "    disco $SILO/gluster-base.qcow2"
+    refute_output --partial "nada que existiera antes"
 }
 
 @test "--examen-glusterfs y falla cloud-init en la base: error 71, y repetir la misma orden la rehace" {

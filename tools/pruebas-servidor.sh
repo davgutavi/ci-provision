@@ -570,6 +570,7 @@ fase_c() {
 
     comprueba "la base ya no existe como dominio" bash -c "! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
     comprueba "gluster-base.qcow2 se conserva, COW de $NOBLE" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
+    comprueba "no queda el disco provisional gluster-base.nueva.qcow2" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ]"
 
     local i j h ip esperado mids=() hks=()
     for i in 0 1 2 3; do
@@ -762,6 +763,7 @@ fase_d() {
 
     comprueba "la base ya no existe como dominio" bash -c "! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
     comprueba "gluster-base.qcow2 se conserva, COW de $NOBLE" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
+    comprueba "no queda el disco provisional gluster-base.nueva.qcow2" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ]"
     for i in 0 1 2 3; do
         h="server$(( i + 1 ))"; d="${PD}-$h"
         comprueba "$h: apagado" bash -c "[ \"\$(virsh domstate $d)\" = 'shut off' ]"
@@ -834,6 +836,40 @@ fase_d() {
     done
     for i in 1 2 3 4; do virsh start "${PD}-server$i" >>"$LOG" 2>&1; done
     comprobar_nodos_examen "tras revertir"
+
+    # ---------- D4: repetir la orden y que la base nueva no llegue a estar lista ----------
+    # Con una espera de 20 s la base no termina: los nodos de antes tienen que
+    # seguir como estaban, con su instantánea, y la base anterior intacta
+    titulo "D4: --examen-glusterfs otra vez, con la base nueva sin terminar (espera de 20 s)"
+    local inodo_base
+    inodo_base="$(stat -c %i "$SILO/${PF}gluster-base.qcow2" 2>/dev/null)"
+    salida="$(CI_PROVISION_WAIT_TIMEOUT=20 ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
+    echo "$salida" >> "$LOG"
+    [[ $rc == 70 ]] && ok "termina con código 70 (la base no llega a estar lista)" || { ko "código $rc (se esperaba 70)"; echo "$salida" | tail -12 | sed 's/^/    | /'; }
+    grep -q "se eliminan cuando la base nueva esté lista" <<< "$salida" && ok "la lista avisa de que lo de antes se elimina con la base lista" || ko "la lista no avisa de cuándo se elimina"
+    grep -q "nada que existiera antes de ejecutar el script se ha tocado" <<< "$salida" && ok "el deshacer dice que no se ha tocado nada de antes" || ko "el deshacer no dice que no se ha tocado nada de antes"
+    for i in 1 2 3 4; do
+        comprueba "server$i: sigue, encendido y con la instantánea estado_inicial" bash -c "[ \"\$(virsh domstate ${PD}-server$i)\" = running ] && virsh snapshot-list --name ${PD}-server$i | grep -qx estado_inicial"
+    done
+    comprueba "la base anterior sigue intacta (el mismo fichero)" bash -c "[ \"\$(stat -c %i '$SILO/${PF}gluster-base.qcow2')\" = '$inodo_base' ]"
+    comprueba "no queda el disco provisional ni el dominio de la base" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ] && ! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
+    en_vm_es "${GW%.*}.$IPI" "server1 sigue respondiendo" "server1" hostname
+
+    # ---------- D5: repetirla hasta el final, con los nodos de antes encendidos ----------
+    # El camino normal de --limpiar sobre una infraestructura que ya existe: la
+    # base nueva sustituye a la anterior, y los nodos nuevos a los de antes
+    titulo "D5: --examen-glusterfs otra vez, hasta el final: la base y los nodos se sustituyen"
+    inicio=$SECONDS
+    salida="$(ejecutar_script ${PO[@]+"${PO[@]}"} --examen-glusterfs ${IO[@]+"${IO[@]}"} 2>&1)"; rc=$?
+    echo "$salida" >> "$LOG"
+    info "tiempo total: $(( SECONDS - inicio ))s"
+    [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -20 | sed 's/^/    | /'; }
+    grep -q "Base lista; se elimina lo que había antes" <<< "$salida" && ok "lo de antes se elimina con la base lista" || ko "no dice que lo de antes se elimina con la base lista"
+    comprueba "la base es otro fichero, COW de $NOBLE" bash -c "[ -e '$SILO/${PF}gluster-base.qcow2' ] && [ \"\$(stat -c %i '$SILO/${PF}gluster-base.qcow2')\" != '$inodo_base' ] && [ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
+    comprueba "no queda el disco provisional ni el dominio de la base" bash -c "[ ! -e '$SILO/${PF}gluster-base.nueva.qcow2' ] && ! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
+    for i in 1 2 3 4; do
+        comprueba "server$i: apagado, con la instantánea estado_inicial y COW de gluster-base.qcow2" bash -c "[ \"\$(virsh domstate ${PD}-server$i)\" = 'shut off' ] && virsh snapshot-list --name ${PD}-server$i | grep -qx estado_inicial && [ \"\$(qemu-img info -U --output=json '$SILO/${PF}server$i.qcow2' | jq -r '.\"backing-filename\"')\" = ${PF}gluster-base.qcow2 ]"
+    done
 
     # ---------- Limpieza ----------
     echo

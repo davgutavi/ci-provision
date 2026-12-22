@@ -126,6 +126,13 @@ bash tools/pruebas-servidor.sh todas
   arrancan y se comprueban por dentro (montajes, discos sin formatear,
   `glusterd`, ningún par en el clúster y Podman solo en `server4`); se cambia
   algo, se revierte la instantánea y se comprueba que vuelven al estado inicial.
+  Después (D4), se repite la orden con una espera de 20 s, para que la base
+  nueva no llegue a estar lista: los nodos siguen encendidos y con su
+  instantánea, la base anterior es el mismo fichero y no queda el disco
+  provisional. Y se repite otra vez hasta el final (D5): la base es otro
+  fichero, con el nombre de siempre, y los nodos son copias de ella y quedan
+  apagados y con su instantánea. En C y D se comprueba también, tras crear la
+  infraestructura, que no queda el disco provisional.
 
 En SERVER1 de Ubuntu y de Debian (B) y en los nodos (C y D, también los hechos
 con `--base`) se comprueba además que la máquina no se actualiza sola:
@@ -180,6 +187,28 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   una cadena de cualquier longitud) una copia que se conserva, ni una imagen
   cloud. El mapa de respaldos se lee una vez (`cargar_respaldos`); cargarlo
   dentro de `$(...)` no sirve, porque se pierde al salir de la subshell.
+- Si la orden construye una imagen base GlusterFS (`base_que_se_construye`),
+  `comprobar_conflictos` solo elimina al empezar el dominio de la base y el
+  disco provisional (`disco_provisional`: `gluster-base.nueva.qcow2`), restos
+  de una construcción anterior; también el disco de esa máquina con el nombre
+  definitivo, si nada depende de él (una base que no se terminó). Lo demás
+  queda en `LUEGO_DOMINIOS` y `LUEGO_FICHEROS`. `crear_base_gluster` construye
+  la base en el provisional si la anterior está en esa lista y, con la nueva
+  terminada, vuelve a pasar lo apartado por `filtrar_borrables`
+  (`comprobar_luego`: si algo ya no se puede eliminar, no se elimina nada de
+  ello, error 21), lo elimina (`eliminar_elementos`) y cambia el nombre con
+  `mv -n`. Los nodos se crean después, así que son copias de `gluster-base.qcow2`.
+  El deshacer dice qué se ha eliminado (`RESTOS_ELIMINADOS` al empezar,
+  `ELIMINADOS_ANTES` con la base lista), qué sigue como estaba y dónde queda la
+  base si ya estaba terminada.
+- Lo que se elimina al empezar pasa por `filtrar_borrables` sin lo que se deja
+  para después: si los nodos son copias del disco provisional (hechos con
+  `--base gluster-base.nueva.qcow2`), se detiene con el error 21. Y
+  `comprobar_luego` vuelve a leer los respaldos (`RESPALDOS_CARGADOS=false`),
+  porque durante la construcción se pueden haber hecho copias de la base, y a
+  comprobar que cada máquina apartada existe y es de este silo. Si no se puede
+  leer algo de lo que se deja para después, y hay un disco provisional que
+  eliminar, también es el error 21: podría ser copia suya.
 - `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
   convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
   se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de
