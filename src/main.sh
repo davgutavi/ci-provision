@@ -174,6 +174,8 @@ DISCOS_CREADOS=()
 DIRS_CREADOS=()          # directorios cloud-init nuevos de esta ejecución
 BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aunque falle lo siguiente
 ELIMINADOS_ANTES=()      # lo que existía y ya se ha eliminado (--limpiar, --examen-glusterfs)
+RESTOS_ELIMINADOS=()     # lo que se ha eliminado al empezar porque estorbaba para construir la base
+SIN_ELIMINAR=""          # la máquina que se está eliminando (si se corta ahí, puede haber quedado apagada)
 LUEGO_DOMINIOS=()        # lo que existía y se elimina cuando la base GlusterFS nueva esté lista
 LUEGO_FICHEROS=()
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
@@ -211,12 +213,17 @@ error() {
 # preexistente se toca.
 ########################################
 revertir_cambios() {
-    if (( ${#DOMINIOS_CREADOS[@]} == 0 && ${#DISCOS_CREADOS[@]} == 0 )); then
+    # Con la imagen base terminada ya no hay dominios ni discos que deshacer,
+    # pero sí que decir: dónde queda la base y qué se ha eliminado
+    if (( ${#DOMINIOS_CREADOS[@]} + ${#DISCOS_CREADOS[@]} + ${#ELIMINADOS_ANTES[@]} + ${#RESTOS_ELIMINADOS[@]} == 0 )) &&
+       [[ -z "$BASE_CONSERVADA" && -z "$SIN_ELIMINAR" ]]; then
         return 0
     fi
 
     echo >&2
-    echo "Deshaciendo lo que se había creado en esta ejecución:" >&2
+    if (( ${#DOMINIOS_CREADOS[@]} + ${#DISCOS_CREADOS[@]} + ${#DIRS_CREADOS[@]} > 0 )); then
+        echo "Deshaciendo lo que se había creado en esta ejecución:" >&2
+    fi
 
     local dominio disco rc cortado=false ajenos=()
     for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
@@ -303,16 +310,25 @@ revertir_cambios() {
         fi
     fi
 
+    local e
     if (( ${#ELIMINADOS_ANTES[@]} > 0 )); then
-        local e
         echo "  Como se te avisó, ya se ha eliminado lo que existía antes (no se recupera):" >&2
-        for e in "${ELIMINADOS_ANTES[@]}"; do echo "    $e" >&2; done
-        if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
-            echo "  Lo demás que existía antes sigue como estaba." >&2
-        fi
-        echo "  Repite la orden para crearlo de nuevo, desde cero." >&2
-    else
+    elif (( ${#RESTOS_ELIMINADOS[@]} > 0 )); then
+        echo "  De lo que existía antes solo se ha eliminado lo que estorbaba para construir la imagen base:" >&2
+    elif [[ -z "$SIN_ELIMINAR" ]]; then
         echo "  (nada que existiera antes de ejecutar el script se ha tocado)" >&2
+    fi
+    for e in ${RESTOS_ELIMINADOS[@]+"${RESTOS_ELIMINADOS[@]}"} ${ELIMINADOS_ANTES[@]+"${ELIMINADOS_ANTES[@]}"}; do
+        echo "    $e" >&2
+    done
+    if [[ -n "$SIN_ELIMINAR" ]]; then
+        echo "  La máquina '$SIN_ELIMINAR' no se ha llegado a eliminar: puede haber quedado apagada, con sus discos." >&2
+    fi
+    if (( ${#ELIMINADOS_ANTES[@]} + ${#RESTOS_ELIMINADOS[@]} > 0 && ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+        echo "  Lo demás que existía antes sigue como estaba." >&2
+    fi
+    if (( ${#ELIMINADOS_ANTES[@]} > 0 )); then
+        echo "  Repite la orden para crearlo de nuevo, desde cero." >&2
     fi
 }
 
@@ -424,11 +440,13 @@ Opciones:
                        tres primeros se formatean y se montan.
   $OPCION_EXAMEN   La infraestructura de los controles de GlusterFS. Como
                        --limpiar --gluster-cluster --discos-nodo ${#UNIDADES_POSIBLES_NODO[@]}: ELIMINA los nodos, la
-                       imagen base y sus discos si ya existen (previa confirmación,
-                       cuando la imagen base nueva está lista) y los crea de nuevo, con Podman en ${NODO_PODMAN}; al terminar, los
-                       deja apagados y con la instantánea ${INSTANTANEA_INICIAL}. Solo se
-                       combina con --si, --prefijo, --ip-inicial, --red, --ram,
-                       --vcpus, --no-root, --no-virt-viewer y --dry-run
+                       imagen base y sus discos si ya existen y los crea de
+                       nuevo, con Podman en ${NODO_PODMAN}. Pide confirmación al
+                       empezar y los elimina cuando la imagen base nueva está
+                       lista. Cuando termina de crear los nuevos, los
+                       deja apagados y con la instantánea ${INSTANTANEA_INICIAL}.
+                       Solo se combina con --si, --prefijo, --ip-inicial, --red,
+                       --ram, --vcpus, --no-root, --no-virt-viewer y --dry-run
                        (--limpiar sobra).
   --ip-inicial N       Último número de la IP del primer nodo del clúster (por defecto
                        ${CLUSTER_IP_INICIAL}: .${CLUSTER_IP_INICIAL} a .$(( CLUSTER_IP_INICIAL + ${#CLUSTER_NODOS[@]} - 1 ))). Útil si el DHCP de tu red las ocupa.

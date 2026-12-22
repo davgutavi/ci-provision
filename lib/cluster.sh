@@ -88,8 +88,11 @@ objetivos_cluster() {
 ########################################
 crear_base_gluster() {
     local vm="$1" host="$2" disco="$3"
+    # Lo decide lo que --limpiar dejó para después, no si el disco existe ahora:
+    # todo lo que está en esa lista se elimina con la base lista, y la nueva no
+    # puede llamarse igual que algo de ella
     local nueva="$disco"
-    if [[ -e "$disco" ]]; then
+    if en_lista "$disco" ${LUEGO_FICHEROS[@]+"${LUEGO_FICHEROS[@]}"}; then
         nueva="$(disco_provisional "$disco")"
     fi
 
@@ -146,7 +149,7 @@ y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_u
     if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
         comprobar_luego "$nueva"
         echo "→ Base lista; se elimina lo que había antes:"
-        eliminar_elementos LUEGO_DOMINIOS LUEGO_FICHEROS
+        eliminar_elementos LUEGO_DOMINIOS LUEGO_FICHEROS ELIMINADOS_ANTES
     fi
     if [[ "$nueva" != "$disco" ]]; then
         # mv -n no pisa un disco que haya creado otra ejecución entretanto

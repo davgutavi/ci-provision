@@ -385,26 +385,30 @@ base_que_se_construye() {
 }
 
 # Elimina lo que ya ha aceptado eliminar comprobar_conflictos. Anota cada
-# elemento en cuanto está eliminado (ELIMINADOS_ANTES) y lo quita de lo que
-# queda para cuando la base esté lista (LUEGO_*): el deshacer dice qué se ha
-# eliminado y qué sigue como estaba.
-eliminar_elementos() {   # NOMBRE_LISTA_DOMINIOS NOMBRE_LISTA_FICHEROS
-    local -n _dominios="$1" _ficheros="$2"
+# elemento en cuanto está eliminado (en ELIMINADOS_ANTES o RESTOS_ELIMINADOS) y
+# lo quita de lo que queda para cuando la base esté lista (LUEGO_*): el deshacer
+# dice qué se ha eliminado y qué sigue como estaba.
+#   eliminar_elementos LISTA_DOMINIOS LISTA_FICHEROS LISTA_DONDE_SE_ANOTA
+#   (las tres, por su nombre)
+eliminar_elementos() {
+    local -n _dominios="$1" _ficheros="$2" _anotados="$3"
     local -a ds=( ${_dominios[@]+"${_dominios[@]}"} ) fs=( ${_ficheros[@]+"${_ficheros[@]}"} )
     local d f
     for d in ${ds[@]+"${ds[@]}"}; do
+        SIN_ELIMINAR="$d"
         virsh destroy "$d" >/dev/null 2>&1 || true
         if ! undefine_dominio "$d" >/dev/null; then
             error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
   virsh destroy $d; $(orden_undefine "$d")"
         fi
-        ELIMINADOS_ANTES+=( "dominio $d" )
+        SIN_ELIMINAR=""
+        _anotados+=( "dominio $d" )
         quitar_de_lista LUEGO_DOMINIOS "$d"
         echo "  ✔ dominio $d eliminado"
     done
     for f in ${fs[@]+"${fs[@]}"}; do
         rm -f "$f"
-        ELIMINADOS_ANTES+=( "disco $f" )
+        _anotados+=( "disco $f" )
         quitar_de_lista LUEGO_FICHEROS "$f"
         echo "  ✔ disco $f eliminado"
     done
@@ -412,11 +416,13 @@ eliminar_elementos() {   # NOMBRE_LISTA_DOMINIOS NOMBRE_LISTA_FICHEROS
 
 # Antes de eliminar lo que se dejó para cuando la base estuviera lista, se
 # vuelve a comprobar que se puede: han pasado minutos desde la confirmación.
-# Si algo ya no se puede eliminar, no se elimina nada de ello.
+# Si algo ya no se puede eliminar, no se elimina nada de ello. También se vuelve
+# a leer de qué es copia cada disco: puede haber copias nuevas de la base.
 comprobar_luego() {   # DISCO_DE_LA_BASE_NUEVA
     local x msg
     if (( ${#LUEGO_FICHEROS[@]} == 0 )); then return 0; fi
     cargar_dominios_vecinos
+    RESPALDOS_CARGADOS=false
     filtrar_borrables "${LUEGO_FICHEROS[@]}"
     if (( ${#CONSERVADOS[@]} > 0 )); then
         msg="La imagen base nueva está lista, pero ya no se puede eliminar todo lo que había antes:"
@@ -433,7 +439,7 @@ comprobar_luego() {   # DISCO_DE_LA_BASE_NUEVA
 # boletín hechos a mano: si sus discos se llaman de otra forma, --limpiar no
 # los elimina y siguen dependiendo de la imagen base. --eliminar sí, porque
 # borra los discos conectados.
-remedio_examen() {
+remedio_copias() {
     local orden="$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }"
     printf '%s' "Mira qué máquinas tienes y elimina antes, con sus discos, las que usan esos ficheros o sus copias:
   ${orden}--listar
@@ -489,7 +495,7 @@ $remedio"
             msg="Algunos de los discos que este script tendría que crear ya existen y no se pueden eliminar:"
             for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
             if $EXAMEN; then
-                msg+=$'\n'"$(remedio_examen)"
+                msg+=$'\n'"$(remedio_copias)"
             else
                 msg+=$'\n'"Elige otro nombre de máquina (o de disco, con --disco), u otro --prefijo."
             fi
@@ -540,11 +546,26 @@ $remedio"
         base_f="$(disco_provisional "${base#* }")"
     fi
     for d in ${dominios[@]+"${dominios[@]}"}; do
+        # shellcheck disable=SC2034  # eliminar_elementos la recibe por su nombre
         if [[ -z "$base" || "$d" == "$base_d" ]]; then ahora_d+=( "$d" ); else LUEGO_DOMINIOS+=( "$d" ); fi
     done
     for f in ${ficheros[@]+"${ficheros[@]}"}; do
         if [[ -z "$base" || "$f" == "$base_f" ]]; then ahora_f+=( "$f" ); else LUEGO_FICHEROS+=( "$f" ); fi
     done
+
+    # Lo que se elimina al empezar no puede ser la imagen base de lo que se deja
+    # para después (nodos hechos con --base a partir del disco provisional): si
+    # la base nueva no llegara a estar lista, se quedarían sin ella
+    if [[ -n "$base" ]] && (( ${#ahora_f[@]} > 0 )); then
+        filtrar_borrables "${ahora_f[@]}"
+        if (( ${#CONSERVADOS[@]} > 0 )); then
+            local msg="Para construir la imagen base hay que eliminar antes un disco del que dependen otros:"
+            for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
+            error 21 "$msg
+No se ha eliminado nada: tus máquinas y tus discos siguen como estaban.
+$(remedio_copias)"
+        fi
+    fi
 
     if $EXAMEN; then
         echo "$OPCION_EXAMEN: se van a eliminar estos elementos (y solo estos):"
@@ -579,7 +600,10 @@ $remedio"
         exit 0
     fi
 
-    # shellcheck disable=SC2034  # eliminar_elementos las recibe por su nombre
-    eliminar_elementos ahora_d ahora_f
+    if [[ -n "$base" ]]; then
+        eliminar_elementos ahora_d ahora_f RESTOS_ELIMINADOS
+    else
+        eliminar_elementos ahora_d ahora_f ELIMINADOS_ANTES
+    fi
     echo
 }

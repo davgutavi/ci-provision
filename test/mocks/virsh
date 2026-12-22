@@ -49,6 +49,10 @@
 #                            fichero (con el texto "ajeno")
 #   MOCK_UNDEFINE_DEFINE="DOMINIO:DISCO"  tras el primer 'virsh undefine', otra
 #                            ejecución define ese dominio, encendido, con ese disco
+#   MOCK_UNDEFINE_COPIA="COPIA:BASE"  tras el primer 'virsh undefine', el alumno
+#                            hace, en otra terminal, una copia COW de esa imagen
+#   MOCK_UNDEFINE_BORRA=RUTA  tras el primer 'virsh undefine', el alumno borra
+#                            ese fichero en otra terminal
 #
 # 'dumpxml' da los discos del dominio. Encendido y con el fichero 'cadena'
 # ("DISCO BASE BASE_DE_LA_BASE..." por línea), cada disco de ese fichero lleva
@@ -293,6 +297,12 @@ case "$cmd" in
                 mkdir -p "$(dom_dir "${MOCK_UNDEFINE_DEFINE%%:*}")"
                 echo running > "$(dom_dir "${MOCK_UNDEFINE_DEFINE%%:*}")/estado"
                 echo "${MOCK_UNDEFINE_DEFINE#*:}" > "$(dom_dir "${MOCK_UNDEFINE_DEFINE%%:*}")/discos"
+            fi
+            if [[ -n "${MOCK_UNDEFINE_COPIA:-}" ]]; then
+                qemu-img create -q -f qcow2 -F qcow2 -b "${MOCK_UNDEFINE_COPIA#*:}" "${MOCK_UNDEFINE_COPIA%%:*}"
+            fi
+            if [[ -n "${MOCK_UNDEFINE_BORRA:-}" ]]; then
+                rm -f "$MOCK_UNDEFINE_BORRA"
             fi
         fi
         exit 0 ;;

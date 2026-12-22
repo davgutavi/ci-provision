@@ -1364,26 +1364,30 @@ base_que_se_construye() {
 }
 
 # Elimina lo que ya ha aceptado eliminar comprobar_conflictos. Anota cada
-# elemento en cuanto está eliminado (ELIMINADOS_ANTES) y lo quita de lo que
-# queda para cuando la base esté lista (LUEGO_*): el deshacer dice qué se ha
-# eliminado y qué sigue como estaba.
-eliminar_elementos() {   # NOMBRE_LISTA_DOMINIOS NOMBRE_LISTA_FICHEROS
-    local -n _dominios="$1" _ficheros="$2"
+# elemento en cuanto está eliminado (en ELIMINADOS_ANTES o RESTOS_ELIMINADOS) y
+# lo quita de lo que queda para cuando la base esté lista (LUEGO_*): el deshacer
+# dice qué se ha eliminado y qué sigue como estaba.
+#   eliminar_elementos LISTA_DOMINIOS LISTA_FICHEROS LISTA_DONDE_SE_ANOTA
+#   (las tres, por su nombre)
+eliminar_elementos() {
+    local -n _dominios="$1" _ficheros="$2" _anotados="$3"
     local -a ds=( ${_dominios[@]+"${_dominios[@]}"} ) fs=( ${_ficheros[@]+"${_ficheros[@]}"} )
     local d f
     for d in ${ds[@]+"${ds[@]}"}; do
+        SIN_ELIMINAR="$d"
         virsh destroy "$d" >/dev/null 2>&1 || true
         if ! undefine_dominio "$d" >/dev/null; then
             error 21 "No se ha podido eliminar el dominio '$d'. Inténtalo a mano:
   virsh destroy $d; $(orden_undefine "$d")"
         fi
-        ELIMINADOS_ANTES+=( "dominio $d" )
+        SIN_ELIMINAR=""
+        _anotados+=( "dominio $d" )
         quitar_de_lista LUEGO_DOMINIOS "$d"
         echo "  ✔ dominio $d eliminado"
     done
     for f in ${fs[@]+"${fs[@]}"}; do
         rm -f "$f"
-        ELIMINADOS_ANTES+=( "disco $f" )
+        _anotados+=( "disco $f" )
         quitar_de_lista LUEGO_FICHEROS "$f"
         echo "  ✔ disco $f eliminado"
     done
@@ -1391,11 +1395,13 @@ eliminar_elementos() {   # NOMBRE_LISTA_DOMINIOS NOMBRE_LISTA_FICHEROS
 
 # Antes de eliminar lo que se dejó para cuando la base estuviera lista, se
 # vuelve a comprobar que se puede: han pasado minutos desde la confirmación.
-# Si algo ya no se puede eliminar, no se elimina nada de ello.
+# Si algo ya no se puede eliminar, no se elimina nada de ello. También se vuelve
+# a leer de qué es copia cada disco: puede haber copias nuevas de la base.
 comprobar_luego() {   # DISCO_DE_LA_BASE_NUEVA
     local x msg
     if (( ${#LUEGO_FICHEROS[@]} == 0 )); then return 0; fi
     cargar_dominios_vecinos
+    RESPALDOS_CARGADOS=false
     filtrar_borrables "${LUEGO_FICHEROS[@]}"
     if (( ${#CONSERVADOS[@]} > 0 )); then
         msg="La imagen base nueva está lista, pero ya no se puede eliminar todo lo que había antes:"
@@ -1412,7 +1418,7 @@ comprobar_luego() {   # DISCO_DE_LA_BASE_NUEVA
 # boletín hechos a mano: si sus discos se llaman de otra forma, --limpiar no
 # los elimina y siguen dependiendo de la imagen base. --eliminar sí, porque
 # borra los discos conectados.
-remedio_examen() {
+remedio_copias() {
     local orden="$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }"
     printf '%s' "Mira qué máquinas tienes y elimina antes, con sus discos, las que usan esos ficheros o sus copias:
   ${orden}--listar
@@ -1468,7 +1474,7 @@ $remedio"
             msg="Algunos de los discos que este script tendría que crear ya existen y no se pueden eliminar:"
             for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
             if $EXAMEN; then
-                msg+=$'\n'"$(remedio_examen)"
+                msg+=$'\n'"$(remedio_copias)"
             else
                 msg+=$'\n'"Elige otro nombre de máquina (o de disco, con --disco), u otro --prefijo."
             fi
@@ -1519,11 +1525,26 @@ $remedio"
         base_f="$(disco_provisional "${base#* }")"
     fi
     for d in ${dominios[@]+"${dominios[@]}"}; do
+        # shellcheck disable=SC2034  # eliminar_elementos la recibe por su nombre
         if [[ -z "$base" || "$d" == "$base_d" ]]; then ahora_d+=( "$d" ); else LUEGO_DOMINIOS+=( "$d" ); fi
     done
     for f in ${ficheros[@]+"${ficheros[@]}"}; do
         if [[ -z "$base" || "$f" == "$base_f" ]]; then ahora_f+=( "$f" ); else LUEGO_FICHEROS+=( "$f" ); fi
     done
+
+    # Lo que se elimina al empezar no puede ser la imagen base de lo que se deja
+    # para después (nodos hechos con --base a partir del disco provisional): si
+    # la base nueva no llegara a estar lista, se quedarían sin ella
+    if [[ -n "$base" ]] && (( ${#ahora_f[@]} > 0 )); then
+        filtrar_borrables "${ahora_f[@]}"
+        if (( ${#CONSERVADOS[@]} > 0 )); then
+            local msg="Para construir la imagen base hay que eliminar antes un disco del que dependen otros:"
+            for x in "${CONSERVADOS[@]}"; do msg+=$'\n'"  $x"; done
+            error 21 "$msg
+No se ha eliminado nada: tus máquinas y tus discos siguen como estaban.
+$(remedio_copias)"
+        fi
+    fi
 
     if $EXAMEN; then
         echo "$OPCION_EXAMEN: se van a eliminar estos elementos (y solo estos):"
@@ -1558,8 +1579,11 @@ $remedio"
         exit 0
     fi
 
-    # shellcheck disable=SC2034  # eliminar_elementos las recibe por su nombre
-    eliminar_elementos ahora_d ahora_f
+    if [[ -n "$base" ]]; then
+        eliminar_elementos ahora_d ahora_f RESTOS_ELIMINADOS
+    else
+        eliminar_elementos ahora_d ahora_f ELIMINADOS_ANTES
+    fi
     echo
 }
 
@@ -2486,8 +2510,11 @@ objetivos_cluster() {
 ########################################
 crear_base_gluster() {
     local vm="$1" host="$2" disco="$3"
+    # Lo decide lo que --limpiar dejó para después, no si el disco existe ahora:
+    # todo lo que está en esa lista se elimina con la base lista, y la nueva no
+    # puede llamarse igual que algo de ella
     local nueva="$disco"
-    if [[ -e "$disco" ]]; then
+    if en_lista "$disco" ${LUEGO_FICHEROS[@]+"${LUEGO_FICHEROS[@]}"}; then
         nueva="$(disco_provisional "$disco")"
     fi
 
@@ -2544,7 +2571,7 @@ y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_u
     if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
         comprobar_luego "$nueva"
         echo "→ Base lista; se elimina lo que había antes:"
-        eliminar_elementos LUEGO_DOMINIOS LUEGO_FICHEROS
+        eliminar_elementos LUEGO_DOMINIOS LUEGO_FICHEROS ELIMINADOS_ANTES
     fi
     if [[ "$nueva" != "$disco" ]]; then
         # mv -n no pisa un disco que haya creado otra ejecución entretanto
@@ -3479,6 +3506,7 @@ asistente_maquina() {   # basica | extra (IP .2 sugerida y discos extra marcados
 
 asistente_cluster() {
     local base sel usar_base=false
+    local texto_limpiar="Eliminar lo que ya exista, con la base nueva lista"
     local -a args=( --gluster-cluster )
 
     base="$(disco_base_cluster)"
@@ -3486,6 +3514,7 @@ asistente_cluster() {
         if wt --yesno "Ya tienes $(basename "$base") en el silo."$'\n¿Quieres usarla como imagen base, sin volver a construirla?' 10 70; then
             args+=( --base "$(basename "$base")" )
             usar_base=true
+            texto_limpiar="Eliminar antes los nodos si ya existen"
         fi
     fi
     if ! $usar_base; then
@@ -3494,7 +3523,7 @@ asistente_cluster() {
     fi
 
     sel="$(wt --checklist $'Opciones (marca con la barra espaciadora):' 15 78 5 \
-        limpiar             "Eliminar antes los nodos y la imagen base si ya existen" off \
+        limpiar             "$texto_limpiar" off \
         discos-crea-entorno "${#UNIDADES_POSIBLES_NODO[@]} discos por nodo (vdb..vdh), como crea-entorno.sh" off \
         ssh-pass            "Contraseña para administrador y SSH por contraseña" off \
         no-root             "No habilitar al usuario root" off \
@@ -3514,7 +3543,7 @@ asistente_base() {
     nombre_valido_asistente "$nombre" || return 0
     elegir_imagen_gluster || return 0
     args+=( ${IMAGEN_ARGS[@]+"${IMAGEN_ARGS[@]}"} )
-    if wt --defaultno --yesno $'Si ya existe una máquina o un disco con ese nombre,\n¿eliminarlos antes (--limpiar)?' 9 70; then
+    if wt --defaultno --yesno $'Si ya existe una máquina o un disco con ese nombre,\n¿eliminarlos (--limpiar)? La imagen anterior se elimina\ncuando la nueva está lista.' 10 70; then
         args+=( --limpiar )
     fi
     args+=( "$nombre" )
@@ -3862,6 +3891,8 @@ DISCOS_CREADOS=()
 DIRS_CREADOS=()          # directorios cloud-init nuevos de esta ejecución
 BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aunque falle lo siguiente
 ELIMINADOS_ANTES=()      # lo que existía y ya se ha eliminado (--limpiar, --examen-glusterfs)
+RESTOS_ELIMINADOS=()     # lo que se ha eliminado al empezar porque estorbaba para construir la base
+SIN_ELIMINAR=""          # la máquina que se está eliminando (si se corta ahí, puede haber quedado apagada)
 LUEGO_DOMINIOS=()        # lo que existía y se elimina cuando la base GlusterFS nueva esté lista
 LUEGO_FICHEROS=()
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
@@ -3891,12 +3922,17 @@ error() {
 # preexistente se toca.
 ########################################
 revertir_cambios() {
-    if (( ${#DOMINIOS_CREADOS[@]} == 0 && ${#DISCOS_CREADOS[@]} == 0 )); then
+    # Con la imagen base terminada ya no hay dominios ni discos que deshacer,
+    # pero sí que decir: dónde queda la base y qué se ha eliminado
+    if (( ${#DOMINIOS_CREADOS[@]} + ${#DISCOS_CREADOS[@]} + ${#ELIMINADOS_ANTES[@]} + ${#RESTOS_ELIMINADOS[@]} == 0 )) &&
+       [[ -z "$BASE_CONSERVADA" && -z "$SIN_ELIMINAR" ]]; then
         return 0
     fi
 
     echo >&2
-    echo "Deshaciendo lo que se había creado en esta ejecución:" >&2
+    if (( ${#DOMINIOS_CREADOS[@]} + ${#DISCOS_CREADOS[@]} + ${#DIRS_CREADOS[@]} > 0 )); then
+        echo "Deshaciendo lo que se había creado en esta ejecución:" >&2
+    fi
 
     local dominio disco rc cortado=false ajenos=()
     for dominio in ${DOMINIOS_CREADOS[@]+"${DOMINIOS_CREADOS[@]}"}; do
@@ -3983,16 +4019,25 @@ revertir_cambios() {
         fi
     fi
 
+    local e
     if (( ${#ELIMINADOS_ANTES[@]} > 0 )); then
-        local e
         echo "  Como se te avisó, ya se ha eliminado lo que existía antes (no se recupera):" >&2
-        for e in "${ELIMINADOS_ANTES[@]}"; do echo "    $e" >&2; done
-        if (( ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
-            echo "  Lo demás que existía antes sigue como estaba." >&2
-        fi
-        echo "  Repite la orden para crearlo de nuevo, desde cero." >&2
-    else
+    elif (( ${#RESTOS_ELIMINADOS[@]} > 0 )); then
+        echo "  De lo que existía antes solo se ha eliminado lo que estorbaba para construir la imagen base:" >&2
+    elif [[ -z "$SIN_ELIMINAR" ]]; then
         echo "  (nada que existiera antes de ejecutar el script se ha tocado)" >&2
+    fi
+    for e in ${RESTOS_ELIMINADOS[@]+"${RESTOS_ELIMINADOS[@]}"} ${ELIMINADOS_ANTES[@]+"${ELIMINADOS_ANTES[@]}"}; do
+        echo "    $e" >&2
+    done
+    if [[ -n "$SIN_ELIMINAR" ]]; then
+        echo "  La máquina '$SIN_ELIMINAR' no se ha llegado a eliminar: puede haber quedado apagada, con sus discos." >&2
+    fi
+    if (( ${#ELIMINADOS_ANTES[@]} + ${#RESTOS_ELIMINADOS[@]} > 0 && ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+        echo "  Lo demás que existía antes sigue como estaba." >&2
+    fi
+    if (( ${#ELIMINADOS_ANTES[@]} > 0 )); then
+        echo "  Repite la orden para crearlo de nuevo, desde cero." >&2
     fi
 }
 
@@ -4104,11 +4149,13 @@ Opciones:
                        tres primeros se formatean y se montan.
   $OPCION_EXAMEN   La infraestructura de los controles de GlusterFS. Como
                        --limpiar --gluster-cluster --discos-nodo ${#UNIDADES_POSIBLES_NODO[@]}: ELIMINA los nodos, la
-                       imagen base y sus discos si ya existen (previa confirmación,
-                       cuando la imagen base nueva está lista) y los crea de nuevo, con Podman en ${NODO_PODMAN}; al terminar, los
-                       deja apagados y con la instantánea ${INSTANTANEA_INICIAL}. Solo se
-                       combina con --si, --prefijo, --ip-inicial, --red, --ram,
-                       --vcpus, --no-root, --no-virt-viewer y --dry-run
+                       imagen base y sus discos si ya existen y los crea de
+                       nuevo, con Podman en ${NODO_PODMAN}. Pide confirmación al
+                       empezar y los elimina cuando la imagen base nueva está
+                       lista. Cuando termina de crear los nuevos, los
+                       deja apagados y con la instantánea ${INSTANTANEA_INICIAL}.
+                       Solo se combina con --si, --prefijo, --ip-inicial, --red,
+                       --ram, --vcpus, --no-root, --no-virt-viewer y --dry-run
                        (--limpiar sobra).
   --ip-inicial N       Último número de la IP del primer nodo del clúster (por defecto
                        ${CLUSTER_IP_INICIAL}: .${CLUSTER_IP_INICIAL} a .$(( CLUSTER_IP_INICIAL + ${#CLUSTER_NODOS[@]} - 1 ))). Útil si el DHCP de tu red las ocupa.

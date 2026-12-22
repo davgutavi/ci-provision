@@ -232,12 +232,13 @@ detiene y te lo explica. Tampoco toca una máquina que se llame como las tuyas
 pero tenga sus discos fuera de tu silo (puede ser de otro usuario).
 
 Si la orden construye una imagen base GlusterFS (`--glusterfs` o
-`--gluster-cluster` sin `--base`), solo elimina al empezar lo que estorba para
-construirla. Lo demás de la lista (los nodos, sus discos y la imagen base
-anterior) lo elimina cuando la base nueva está lista. Mientras, la nueva se
-construye como `gluster-base.nueva.qcow2`, y al final pasa a llamarse
-`gluster-base.qcow2`. Si la base nueva no llega a estar lista, lo que tenías
-sigue como estaba.
+`--gluster-cluster` sin `--base`), solo elimina al empezar los restos de una
+construcción anterior (la máquina de la imagen base y el disco `.nueva`). Lo
+demás de la lista (los nodos, sus discos y la imagen base anterior) lo elimina
+cuando la base nueva está lista. Si ya tenías una imagen base, la nueva se
+construye con `.nueva` delante de la extensión (por ejemplo,
+`gluster-base.nueva.qcow2`) y al final toma el nombre de la anterior. Si la base
+nueva no llega a estar lista, lo que tenías sigue como estaba.
 
 Con una IP fija, el script comprueba también que no la tenga ya otra de tus
 máquinas y que no responda nada en ella (con `--limpiar`, la máquina que se
@@ -464,7 +465,7 @@ asistente.
    `gluster-base.nueva.qcow2`.
 3. **Con la base nueva lista, elimina lo de la lista** y la base nueva pasa a
    llamarse `gluster-base.qcow2`. Si la base nueva no llega a estar lista (por
-   ejemplo, porque el servidor está muy cargado), no elimina nada: tus nodos
+   ejemplo, porque el servidor está muy cargado), tus nodos no se eliminan:
    siguen como estaban, con su instantánea `estado_inicial`.
 4. **Crea los cuatro nodos** (a `server4` le instala además Podman) y espera a
    que terminen de configurarse. Después los apaga y los vuelve a arrancar, para
@@ -552,6 +553,9 @@ encendidos y sin instantánea.
   Repite la orden.
 - **Falla la imagen base** (error 71): la máquina se conserva para que puedas
   mirarla. Repite la misma orden y la vuelve a construir.
+- **La imagen base no termina a tiempo** (error 70): si ya tenías los nodos,
+  siguen como estaban, con su instantánea `estado_inicial`. Repite la orden
+  cuando el servidor esté menos cargado.
 
 ---
 
@@ -647,7 +651,7 @@ esos directorios los puedes borrar cuando quieras.
 | **15** | Tamaño de disco no válido, o menor que la imagen de partida | Formato `40G`, `20G`, `512M`; nunca menor que la imagen |
 | **16** | Nombre de disco o de imagen no válido | Solo el nombre del fichero, sin rutas |
 | **20** | Nombre de máquina o prefijo (`--prefijo`) no válido | Solo letras, números y guiones; sin tu usuario delante |
-| **21** | Ya existe el dominio o algún disco, o un disco lo usa otra máquina. También, si otra ejecución del script está creando los mismos discos a la vez | El mensaje indica cómo eliminarlos, o usa `--limpiar` (con `--examen-glusterfs` ya va incluido). Si es otra ejecución, espera a que termine y mira con `--listar`. Si la máquina no es tuya (sus discos no están en tu silo), usa otro nombre u otro `--prefijo` |
+| **21** | Ya existe el dominio o algún disco, o un disco lo usa otra máquina. También, si otra ejecución del script está creando los mismos discos a la vez | El mensaje indica cómo eliminarlos, o usa `--limpiar` (con `--examen-glusterfs` ya va incluido). Si es otra ejecución, espera a que termine y mira con `--listar`. Si la máquina no es tuya (sus discos no están en tu silo), usa otro nombre u otro `--prefijo`. Si el mensaje dice que una imagen `….nueva.qcow2` ya está terminada, sigue sus indicaciones: esa imagen se conserva |
 | **22** | No hay nada que eliminar, o no se ha podido eliminar | Comprueba el nombre con `--listar` |
 | **23** | Había que confirmar y no hay terminal para preguntar | Ejecútalo desde una terminal, o añade `--si` si de verdad quieres hacerlo sin preguntas |
 | **30** | No existe el silo | Crear `$HOME/imagenesMV` y mapearlo en el hipervisor |
@@ -661,7 +665,7 @@ esos directorios los puedes borrar cuando quieras.
 | **43** | No se puede interpretar la red | Revisar `virsh net-dumpxml TU_RED` |
 | **44** | Tienes varias redes virtuales | Indica cuál con `--red` |
 | **45** | Tu red virtual está inactiva | `virsh net-start TU_RED` |
-| **70** | No se ha podido confirmar que la imagen base GlusterFS haya terminado, o no se ha apagado | Reintentar; revisar la carga del servidor |
+| **70** | No se ha podido confirmar que la imagen base GlusterFS haya terminado, o no se ha apagado | Reintentar; revisar la carga del servidor. Si ya tenías una imagen base o nodos, siguen como estaban |
 | **71** | cloud-init ha fallado en la imagen base GlusterFS | La máquina se conserva: revísala con `virsh console`; después repite con `--limpiar` (con `--examen-glusterfs`, la misma orden) |
 
 ---
