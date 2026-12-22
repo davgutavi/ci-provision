@@ -151,23 +151,46 @@ de paso), se la da a las máquinas con `CI_PROVISION_PUBKEY` y la borra al
 terminar, también si se interrumpe. No se usa ninguna clave tuya ni ningún agente SSH:
 si esa clave se filtrara, solo abriría las máquinas de prueba.
 
-B, C y D **eliminan lo que crean**, terminen como terminen: también con Ctrl+C o
+Sin `CONSERVAR=1`, B, C y D **eliminan lo que crean**, terminen como terminen: también con Ctrl+C o
 si se corta la conexión, y mientras limpian ignoran otro Ctrl+C (espera a que
 acaben). Lo hacen con `--eliminar` y solo con lo que ha creado esa ejecución: con
 `LIMPIAR=1`, si se interrumpe antes de sustituir tus nodos, siguen como estaban.
+Tampoco se tocan si la base nueva falla: la fase se detiene ahí. Si libvirt no
+responde y no se puede saber de quién es una máquina, no se elimina y se dice. Y si
+queda a medias la máquina de la base nueva y sigue tu `gluster-base.qcow2`, da la
+orden para eliminar solo la máquina, porque `--eliminar` borraría las dos.
 La B empieza eliminando lo que hubiera con los nombres `pruebas1`,
 `pruebasgluster` y `pruebasub`, y se detiene si no puede. Si al salir queda algo,
-la batería lo dice y da la orden para eliminarlo. Lo que no puede evitar es que
-queden máquinas en marcha si la batería muere de golpe (`kill -9`) o el servidor
-se apaga; en ese caso, elimínalas tú, con `--prefijo` si usaste `PREFIJO`:
+la batería lo dice y da la orden para eliminarlo.
+
+Lo que no puede evitar es que queden máquinas, discos y la clave de pruebas si la
+batería muere de golpe (`kill -9`) o el servidor se apaga. En ese caso, elimínalos
+tú. Primero, mira qué hay:
+
+```bash
+bash ci-provision.sh --listar
+```
+
+Lo de la fase B, y lo de la C o la D:
 
 ```bash
 bash ci-provision.sh --eliminar pruebas1 pruebasgluster pruebasub
 bash ci-provision.sh --eliminar server1 server2 server3 server4 gluster-base
 ```
 
-La segunda orden elimina también tus `server1`..`4` si los tienes con esos
-nombres: mira antes `--listar`.
+La segunda orden elimina también tus `server1`..`4` y tu `gluster-base` si los
+tienes con esos nombres. Si lanzaste la C o la D con `PREFIJO=xxx`, las órdenes son
+`--prefijo xxx --listar` y `--prefijo xxx --eliminar server1 …`.
+
+Quedan dos cosas que `--eliminar` no quita: la clave de pruebas y, si se cortó
+justo al terminar la base, `gluster-base.nueva.qcow2` (`xxx-gluster-base.nueva.qcow2`
+con `PREFIJO`). Borra la segunda solo si no la usa ninguna máquina, y la primera
+cuando no haya otra batería en marcha:
+
+```bash
+rm -r ~/.ci-provision-pruebas.*
+rm ~/imagenesMV/gluster-base.nueva.qcow2
+```
 
 Variables:
 
@@ -179,7 +202,8 @@ Variables:
 - `IP_INICIAL=N`: en las fases C y D (y en los dos `--dry-run` del clúster de la
   fase A), pasa `--ip-inicial N`, y las comprobaciones usan de la `.N` a la `.N+3`. Hace falta con `PREFIJO` si tus `server1`..`4` ya tienen
   las IPs `.10` a `.13`.
-- `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar. Como la
+- `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar, tampoco si se
+  interrumpe, y da la orden para eliminarlos. Como la
   clave de pruebas se borra, solo se podrá entrar en ellas por consola.
 - `SIN_MYSQL=1`: en la fase C, omite la prueba de MySQL (unos 3 minutos).
 

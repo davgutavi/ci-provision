@@ -76,8 +76,8 @@ for d in "${discos[@]}"; do
     fi
 done
 
-dir="$S/dominios/$nombre"
-mkdir -p "$dir"
+# El dominio aparece de una vez, ya completo: si se corta a mitad, no existe
+dir="$(mktemp -d "$S/dominio-nuevo.XXXXXX")"
 echo "running" > "$dir/estado"
 printf '%s\n' "${discos[@]}" > "$dir/discos"
 touch "$dir/iso"
@@ -93,9 +93,10 @@ if [[ -n "$netcfg" && -f "$netcfg" ]]; then
 fi
 if [[ -z "$ip" ]]; then
     n="$(ls "$S/dominios" | wc -l | tr -d ' ')"
-    ip="$(cat "$S/dhcp_base" 2>/dev/null || echo 192.168.7).$(( 200 + n ))"
+    ip="$(cat "$S/dhcp_base" 2>/dev/null || echo 192.168.7).$(( 201 + n ))"
 fi
 echo "$ip" > "$dir/ip"
+mv "$dir" "$S/dominios/$nombre"
 
 if [[ -n "${MOCK_VIRT_INSTALL_CTRL_C:-}" ]]; then
     kill -INT "$PPID"

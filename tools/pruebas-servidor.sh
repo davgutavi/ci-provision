@@ -5,7 +5,7 @@
 #
 # Uso, desde cualquier directorio:
 #   bash tools/pruebas-servidor.sh a        Fase A: validaciones. NO crea nada.
-#   bash tools/pruebas-servidor.sh b        Fase B: máquinas sueltas (pruebas1, pruebasgluster, pruebasnoble)
+#   bash tools/pruebas-servidor.sh b        Fase B: máquinas sueltas (pruebas1, pruebasgluster, pruebasub)
 #   bash tools/pruebas-servidor.sh c        Fase C: clúster GlusterFS (gluster-base, server1..4)
 #   bash tools/pruebas-servidor.sh d        Fase D: --examen-glusterfs (gluster-base, server1..4)
 #   bash tools/pruebas-servidor.sh todas
@@ -15,12 +15,15 @@
 #                    server1..4 o gluster-base (el propio script enumera qué borra).
 #                    En la fase D, deja que --examen-glusterfs elimine lo que ya
 #                    exista (sin ella, la batería se detiene antes de crear nada).
-#   CONSERVAR=1      No eliminar las máquinas de prueba ni el clúster al terminar
-#                    (como la clave de pruebas se borra, solo se podrá entrar en
-#                    ellas por consola). Sin ella, cada fase elimina lo que ha
+#                    Si no se llega a sustituir, la fase se detiene y no lo toca.
+#   CONSERVAR=1      No eliminar las máquinas de prueba ni el clúster al terminar,
+#                    tampoco si se interrumpe: da la orden para eliminarlos (como
+#                    la clave de pruebas se borra, solo se podrá entrar en ellas
+#                    por consola). Sin ella, cada fase elimina lo que ha
 #                    creado, también si se interrumpe con Ctrl+C o se corta la
 #                    conexión. No puede hacerlo si la batería muere de golpe
-#                    (kill -9) o el servidor se apaga: usa entonces --eliminar.
+#                    (kill -9) o el servidor se apaga: DESARROLLO.md dice qué
+#                    eliminar entonces.
 #   SIN_MYSQL=1      En la fase C, omitir la prueba de MySQL en Podman (unos 3 min).
 #   PREFIJO=xxx      En las fases C y D, crear el clúster como xxx-server1..4 (con
 #                    --prefijo), para no chocar con tus máquinas server1..4.
@@ -210,69 +213,113 @@ pd_pendiente() { echo "${PENDIENTE_PREFIJO:-$USUARIO}-$1"; }
 disco_pendiente() { echo "$SILO/${PENDIENTE_PREFIJO:+$PENDIENTE_PREFIJO-}$1.qcow2"; }
 
 # Lo que distingue a una máquina de otra posterior con el mismo nombre: su UUID.
-# Sin máquina (una imagen base), el fichero: el inodo solo no basta, porque el
-# sistema lo puede volver a usar
+# Sin máquina (una imagen base, discos sueltos), los ficheros: el inodo solo no
+# basta, porque el sistema lo puede volver a usar. Devuelve 1 si libvirt no
+# responde: entonces no se sabe qué hay
 huella() {   # NOMBRE
-    local uuid disco
-    uuid="$(virsh domuuid "$(pd_pendiente "$1")" 2>/dev/null)"
-    disco="$(disco_pendiente "$1")"
-    if [[ -n "${uuid//[[:space:]]/}" ]]; then
-        echo "uuid ${uuid//[[:space:]]/}"
-    elif [[ -e "$disco" ]]; then
-        echo "disco $(ls -i "$disco" | awk '{print $1}') $(date -r "$disco" +%s)"
+    local dominio maquinas uuid
+    dominio="$(pd_pendiente "$1")"
+    maquinas="$(virsh list --all --name 2>/dev/null)" || return 1
+    if grep -qxF -- "$dominio" <<< "$maquinas"; then
+        uuid="$(virsh domuuid "$dominio" 2>/dev/null)" || return 1
+        uuid="${uuid//[[:space:]]/}"
+        [[ -n "$uuid" ]] || return 1
+        echo "uuid $uuid"
+    else
+        huella_discos "$1"
     fi
 }
 
+huella_discos() {   # NOMBRE
+    local f
+    f="$(disco_pendiente "$1")"
+    for f in "$f" "${f%.qcow2}"-vd?.qcow2; do
+        if [[ -e "$f" ]]; then
+            echo "disco ${f##*/} $(ls -i "$f" | awk '{print $1}') $(date -r "$f" +%s)"
+        fi
+    done
+}
+
 anotar_pendiente() {   # PREFIJO NOMBRE...
-    local m
+    local m h
     PENDIENTE_PREFIJO="$1"; shift
     PENDIENTE_ANTES=()
-    for m in "$@"; do PENDIENTE_ANTES+=( "$(huella "$m")" ); done
+    for m in "$@"; do
+        if ! h="$(huella "$m")"; then
+            ko "libvirt no responde: no se puede anotar lo que ya hay, así que no se crea nada"
+            exit 1
+        fi
+        PENDIENTE_ANTES+=( "$h" )
+    done
     PENDIENTE=( "$@" )
 }
 
-# Rellena QUEDAN con los nombres anotados de los que queda la máquina o algún
-# disco, sin contar lo que ya existía
+# Clasifica los nombres anotados: en QUEDAN, los que tienen máquina o discos que
+# ha creado la batería; en SIGUEN, los que son lo mismo que había antes; en
+# MEZCLADOS, los que tienen una máquina nueva y un disco de antes (la de una base
+# a medio hacer y la imagen base anterior: --eliminar borraría las dos), y en
+# DUDOSOS, los que no se pueden comprobar porque libvirt no responde
 QUEDAN=()
-buscar_quedan() {
-    local i m h
-    QUEDAN=()
+MEZCLADOS=()
+SIGUEN=()
+DUDOSOS=()
+clasificar_pendiente() {
+    local i m h antes
+    QUEDAN=(); MEZCLADOS=(); SIGUEN=(); DUDOSOS=()
     for i in ${PENDIENTE[@]+"${!PENDIENTE[@]}"}; do
-        m="${PENDIENTE[i]}"; h="$(huella "$m")"
-        if [[ -n "${PENDIENTE_ANTES[i]}" && "$h" == "${PENDIENTE_ANTES[i]}" ]]; then continue; fi
-        if [[ -n "$h" ]] || compgen -G "$(disco_pendiente "$m" | sed 's/\.qcow2$//')-vd?.qcow2" >/dev/null; then
+        m="${PENDIENTE[i]}"; antes="${PENDIENTE_ANTES[i]}"
+        if ! h="$(huella "$m")"; then
+            DUDOSOS+=( "$m" )
+        elif [[ -n "$h" && "$h" == "$antes" ]]; then
+            SIGUEN+=( "$m" )
+        elif [[ "$h" == "uuid "* && "$antes" == "disco "* ]] && grep -qxF -- "$antes" <<< "$(huella_discos "$m")"; then
+            MEZCLADOS+=( "$m" )
+        elif [[ -n "$h" ]]; then
             QUEDAN+=( "$m" )
         fi
     done
 }
 
-orden_eliminar() { echo "      $SCRIPT ${PENDIENTE_PREFIJO:+--prefijo $PENDIENTE_PREFIJO }--eliminar $*"; }
+# Si lo que ya había no se ha sustituido (con LIMPIAR=1, porque la creación ha
+# fallado antes), la fase no puede seguir: probaría con tus máquinas y al final
+# las eliminaría
+sigue_lo_de_antes() {
+    local -a siguen
+    clasificar_pendiente
+    siguen=( ${SIGUEN[@]+"${SIGUEN[@]}"} ${MEZCLADOS[@]+"${MEZCLADOS[@]}"} ${DUDOSOS[@]+"${DUDOSOS[@]}"} )
+    if (( ${#siguen[@]} == 0 )); then return 1; fi
+    ko "la fase se detiene: no se ha sustituido lo que ya había (${siguen[*]})"
+}
+
+orden_script() { echo "      $SCRIPT ${PENDIENTE_PREFIJO:+--prefijo $PENDIENTE_PREFIJO }$*"; }
 
 limpieza_pendiente() {
-    local nueva
+    local nueva m d
     if (( ${#PENDIENTE[@]} == 0 )); then return 0; fi
-    buscar_quedan
-    if [[ -n "${CONSERVAR:-}" ]]; then
-        if (( ${#QUEDAN[@]} > 0 )); then
-            echo
-            info "CONSERVAR=1: se conserva lo que había creado la batería. Para eliminarlo:"
-            orden_eliminar "${QUEDAN[@]}"
-        fi
-        PENDIENTE=()
-        return 0
-    fi
+    clasificar_pendiente
     if (( ${#QUEDAN[@]} > 0 )); then
         echo
-        info "se elimina lo que había creado la batería (${QUEDAN[*]}); espera a que termine…"
-        ejecutar_script ${PENDIENTE_PREFIJO:+--prefijo "$PENDIENTE_PREFIJO"} --eliminar "${QUEDAN[@]}" >>"$LOG" 2>&1
-        buscar_quedan
+        if [[ -n "${CONSERVAR:-}" ]]; then
+            info "CONSERVAR=1: se conserva lo que había creado la batería. Para eliminarlo:"
+            orden_script --eliminar "${QUEDAN[@]}"
+        else
+            info "se elimina lo que había creado la batería (${QUEDAN[*]}); espera a que termine…"
+            ejecutar_script ${PENDIENTE_PREFIJO:+--prefijo "$PENDIENTE_PREFIJO"} --eliminar "${QUEDAN[@]}" >>"$LOG" 2>&1
+            clasificar_pendiente
+            if (( ${#QUEDAN[@]} > 0 )); then
+                ko "OJO: ha quedado sin eliminar: ${QUEDAN[*]} (el motivo, en $LOG). Para eliminarlo:"
+                orden_script --eliminar "${QUEDAN[@]}"
+            fi
+        fi
     fi
-    if ! virsh list --all --name >/dev/null 2>&1; then
-        ko "libvirt no responde: no se puede comprobar si queda algo de ${PENDIENTE[*]}. Míralo con:"
-        echo "      $SCRIPT ${PENDIENTE_PREFIJO:+--prefijo $PENDIENTE_PREFIJO }--listar"
-    elif (( ${#QUEDAN[@]} > 0 )); then
-        ko "OJO: ha quedado sin eliminar: ${QUEDAN[*]} (el motivo, en $LOG). Para eliminarlo:"
-        orden_eliminar "${QUEDAN[@]}"
+    for m in ${MEZCLADOS[@]+"${MEZCLADOS[@]}"}; do
+        d="$(pd_pendiente "$m")"
+        ko "OJO: ha quedado la máquina $d. No uses --eliminar: borraría también $(disco_pendiente "$m"), que ya tenías. Elimina solo la máquina con:"
+        echo "      virsh destroy $d; virsh undefine $d --snapshots-metadata --managed-save --checkpoints-metadata"
+    done
+    if (( ${#DUDOSOS[@]} > 0 )); then
+        ko "OJO: libvirt no responde y no se sabe si esto lo ha creado la batería: ${DUDOSOS[*]}. No se elimina; mira qué queda con:"
+        orden_script --listar
     fi
     # Una imagen base terminada a la que no dio tiempo a ponerle su nombre:
     # --eliminar no admite nombres con punto
@@ -417,8 +464,8 @@ fase_b() {
     PENDIENTE_PREFIJO=""
     PENDIENTE=( pruebas1 pruebasgluster pruebasub )
     PENDIENTE_ANTES=( "" "" "" )
-    buscar_quedan
-    if (( ${#QUEDAN[@]} > 0 )); then
+    clasificar_pendiente
+    if (( ${#QUEDAN[@]} + ${#DUDOSOS[@]} > 0 )); then
         PENDIENTE=()     # no lo ha creado esta ejecución
         echo "  No se ha podido eliminar todo lo que hay con los nombres de las pruebas:"
         echo "$salida" | sed 's/^/    | /'
@@ -667,6 +714,7 @@ fase_c() {
     info "tiempo total: $(( SECONDS - inicio ))s"
     [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -20 | sed 's/^/    | /'; }
     echo "$salida" | grep -E "operativa tras|Base lista|Deshaciendo|AVISO|ERROR" | sed 's/^/    | /'
+    if [[ $rc != 0 ]] && sigue_lo_de_antes; then limpieza_pendiente; return; fi
 
     comprueba "la base ya no existe como dominio" bash -c "! virsh dominfo ${PD}-gluster-base >/dev/null 2>&1"
     comprueba "gluster-base.qcow2 se conserva, COW de $NOBLE" bash -c "[ \"\$(qemu-img info -U --output=json '$SILO/${PF}gluster-base.qcow2' | jq -r '.\"backing-filename\"')\" = $NOBLE ]"
@@ -843,6 +891,7 @@ fase_d() {
     info "tiempo total: $(( SECONDS - inicio ))s"
     [[ $rc == 0 ]] && ok "termina con código 0" || { ko "código $rc"; echo "$salida" | tail -20 | sed 's/^/    | /'; }
     echo "$salida" | grep -E "operativa tras|Base lista|apagada, con la instantánea|Deshaciendo|AVISO|ERROR|OJO" | sed 's/^/    | /'
+    if [[ $rc != 0 ]] && sigue_lo_de_antes; then limpieza_pendiente; return; fi
     grep -q "Estado       : apagados, cada uno con la instantánea estado_inicial" <<< "$salida" \
         && ok "el resumen dice que quedan apagados y con la instantánea" || ko "el resumen no da los cuatro por apagados y con instantánea"
     grep -q "Podman       : instalado en server4" <<< "$salida" \

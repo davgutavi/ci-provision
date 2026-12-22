@@ -87,7 +87,7 @@ nada_en_marcha() {
 
 @test "batería: la fase b interrumpida elimina las máquinas que había creado" {
     local s
-    for s in INT HUP; do
+    for s in INT HUP TERM; do
         run interrumpir b '^ssh ' "$s"
         assert_failure 130
         assert_output --partial "se elimina lo que había creado"
@@ -162,9 +162,19 @@ nada_en_marcha() {
     qemu-img create -f qcow2 "$SILO/server1.qcow2" 1G >/dev/null
     definir_dominio "${USUARIO}-server1" "running" "$SILO/server1.qcow2"
     qemu-img create -f qcow2 "$SILO/gluster-base.qcow2" 1G >/dev/null
-    MOCK_UNDEFINE_FALLA_DE="${USUARIO}-server1" LIMPIAR=1 run interrumpir c '^ssh ' INT
-    assert_failure 130
+    MOCK_UNDEFINE_FALLA_DE="${USUARIO}-server1" LIMPIAR=1 run fase_entera c
+    assert_failure 1
     dominio_existe "${USUARIO}-server1"
+    [ -e "$SILO/gluster-base.nueva.qcow2" ]
+    assert_output --partial "rm $SILO/gluster-base.nueva.qcow2"
+}
+
+@test "batería: con CONSERVAR=1 también dice cómo eliminar una imagen base provisional" {
+    qemu-img create -f qcow2 "$SILO/server1.qcow2" 1G >/dev/null
+    definir_dominio "${USUARIO}-server1" "running" "$SILO/server1.qcow2"
+    qemu-img create -f qcow2 "$SILO/gluster-base.qcow2" 1G >/dev/null
+    CONSERVAR=1 MOCK_UNDEFINE_FALLA_DE="${USUARIO}-server1" LIMPIAR=1 run fase_entera c
+    assert_failure 1
     [ -e "$SILO/gluster-base.nueva.qcow2" ]
     assert_output --partial "rm $SILO/gluster-base.nueva.qcow2"
 }
@@ -181,7 +191,7 @@ nada_en_marcha() {
     MOCK_UNDEFINE_FALLA=1 run interrumpir b '^ssh ' INT
     assert_failure 130
     dominio_existe "${USUARIO}-pruebas1"
-    assert_output --partial "OJO: ha quedado sin eliminar: pruebas1"
+    assert_output --partial "✘ OJO: ha quedado sin eliminar: pruebas1"
     assert_output --partial "--eliminar pruebas1"
 }
 
@@ -193,6 +203,15 @@ nada_en_marcha() {
     assert_failure 1
     assert_output --partial "pruebasgluster"
     [ -e "$SILO/pruebasgluster.qcow2" ]
+    [ "$(llamadas '^virt-install')" = 0 ]
+}
+
+@test "batería: la fase b se detiene si no puede eliminar un disco extra con el nombre de las pruebas" {
+    qemu-img create -f qcow2 "$SILO/pruebas1-vdb.qcow2" 1G >/dev/null
+    definir_dominio "${USUARIO}-mia" "running" "$SILO/pruebas1-vdb.qcow2"
+    run fase_entera b
+    assert_failure 1
+    [ -e "$SILO/pruebas1-vdb.qcow2" ]
     [ "$(llamadas '^virt-install')" = 0 ]
 }
 
@@ -208,6 +227,94 @@ nada_en_marcha() {
     [ -d "$SILO/cloudinit-demo-mia.dry-run" ]
     [ ! -e "$SILO/cloudinit-${USUARIO}-pruebas1.dry-run" ]
     [ ! -e "$SILO/cloudinit-demo-server1.dry-run" ]
+}
+
+# Un clúster hecho antes de lanzar la batería: cuatro nodos encendidos y su base
+cluster_anterior() {
+    local n
+    for n in 1 2 3 4; do
+        qemu-img create -f qcow2 "$SILO/server$n.qcow2" 1G >/dev/null
+        definir_dominio "${USUARIO}-server$n" "running" "$SILO/server$n.qcow2"
+    done
+    qemu-img create -f qcow2 "$SILO/gluster-base.qcow2" 1G >/dev/null
+}
+
+sigue_el_cluster_anterior() {
+    local n
+    for n in 1 2 3 4; do
+        dominio_existe "${USUARIO}-server$n" && [ -e "$SILO/server$n.qcow2" ] || return 1
+    done
+    [ -e "$SILO/gluster-base.qcow2" ]
+}
+
+@test "batería: con LIMPIAR=1, si la base nueva falla, la fase se detiene y lo que ya tenías sigue" {
+    local fase
+    cluster_anterior
+    for fase in c d; do
+        MOCK_VIRT_INSTALL_FALLA=1 LIMPIAR=1 SIN_MYSQL=1 run fase_entera "$fase"
+        assert_failure 1
+        assert_output --partial "no se ha sustituido"
+        sigue_el_cluster_anterior
+        # No ha seguido probando con las máquinas de antes
+        refute_output --partial "Nodo server1"
+        refute_output --partial "D2:"
+    done
+}
+
+@test "batería: con LIMPIAR=1, los discos extra sueltos que ya tenías siguen si se interrumpe antes" {
+    local fase
+    qemu-img create -f qcow2 "$SILO/server1-vdb.qcow2" 1G >/dev/null
+    for fase in c d; do
+        MOCK_CI_RUNNING=1000 LIMPIAR=1 run interrumpir "$fase" '^virt-install .*gluster-base' INT
+        assert_failure 130
+        [ -e "$SILO/server1-vdb.qcow2" ]
+        [ ! -e "$SILO/gluster-base.nueva.qcow2" ]
+    done
+}
+
+@test "batería: con LIMPIAR=1, la base que ya tenías sigue aunque quede a medias la máquina de la nueva" {
+    cluster_anterior
+    # El deshacer de ci-provision.sh se corta antes de eliminar la máquina de la base
+    MOCK_CORTA="destroy:INT" MOCK_CI_RUNNING=1000 LIMPIAR=1 \
+        run interrumpir c '^virsh qemu-agent-command .*-gluster-base' INT
+    assert_failure 130
+    dominio_existe "${USUARIO}-gluster-base"
+    sigue_el_cluster_anterior
+    assert_output --partial "✘ OJO: ha quedado la máquina ${USUARIO}-gluster-base"
+    assert_output --partial "virsh undefine ${USUARIO}-gluster-base"
+}
+
+@test "batería: si al salir no se sabe si una máquina es de antes, no la elimina y lo dice" {
+    cluster_anterior
+    MOCK_FALLA_TRAS="domuuid:^virt-install" MOCK_CI_RUNNING=1000 LIMPIAR=1 \
+        run interrumpir c '^virt-install .*gluster-base' INT
+    assert_failure 130
+    sigue_el_cluster_anterior
+    assert_output --partial "✘ OJO: libvirt no responde"
+    assert_output --partial "server1 server2 server3 server4"
+    assert_output --partial "--listar"
+}
+
+@test "batería: si no puede anotar lo que ya había, se detiene antes de crear nada" {
+    cluster_anterior
+    MOCK_FALLA_TRAS="domuuid:." LIMPIAR=1 SIN_MYSQL=1 run fase_entera c
+    assert_failure 1
+    sigue_el_cluster_anterior
+    [ "$(llamadas '^virt-install')" = 0 ]
+}
+
+@test "batería: si libvirt no responde al salir, lo dice en vez de dar por hecho que no queda nada" {
+    MOCK_FALLA_TRAS="list:^ssh " run interrumpir b '^ssh ' INT
+    assert_failure 130
+    assert_output --partial "✘ OJO: libvirt no responde"
+    assert_output --partial "--listar"
+}
+
+@test "batería: con PREFIJO, la orden para eliminar lo que queda lleva --prefijo" {
+    PREFIJO=cip MOCK_UNDEFINE_FALLA_DE=cip-server1 run interrumpir c '^ssh ' INT
+    assert_failure 130
+    dominio_existe cip-server1
+    assert_output --partial "--prefijo cip --eliminar server1"
 }
 
 # Una fase entera, sin interrumpirla, con el ssh simulado respondiendo que no
