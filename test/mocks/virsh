@@ -53,6 +53,8 @@
 #                            hace, en otra terminal, una copia COW de esa imagen
 #   MOCK_UNDEFINE_BORRA=RUTA  tras el primer 'virsh undefine', el alumno borra
 #                            ese fichero en otra terminal
+#   MOCK_UNDEFINE_ELIMINA=DOMINIO  tras el primer 'virsh undefine', el alumno
+#                            elimina esa máquina en otra terminal
 #
 # 'dumpxml' da los discos del dominio. Encendido y con el fichero 'cadena'
 # ("DISCO BASE BASE_DE_LA_BASE..." por línea), cada disco de ese fichero lleva
@@ -303,6 +305,9 @@ case "$cmd" in
             fi
             if [[ -n "${MOCK_UNDEFINE_BORRA:-}" ]]; then
                 rm -f "$MOCK_UNDEFINE_BORRA"
+            fi
+            if [[ -n "${MOCK_UNDEFINE_ELIMINA:-}" ]]; then
+                rm -rf "$(dom_dir "$MOCK_UNDEFINE_ELIMINA")"
             fi
         fi
         exit 0 ;;

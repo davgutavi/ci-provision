@@ -176,6 +176,7 @@ BASE_CONSERVADA=""       # imagen base GlusterFS ya terminada: no se deshace aun
 ELIMINADOS_ANTES=()      # lo que existía y ya se ha eliminado (--limpiar, --examen-glusterfs)
 RESTOS_ELIMINADOS=()     # lo que se ha eliminado al empezar porque estorbaba para construir la base
 SIN_ELIMINAR=""          # la máquina que se está eliminando (si se corta ahí, puede haber quedado apagada)
+SIN_ELIMINAR_EN=""       # la lista en la que se anotaría
 LUEGO_DOMINIOS=()        # lo que existía y se elimina cuando la base GlusterFS nueva esté lista
 LUEGO_FICHEROS=()
 CREACION_COMPLETA=false   # true cuando ya solo queda esperar: a partir de ahí no se deshace nada
@@ -303,14 +304,24 @@ revertir_cambios() {
     fi
     if [[ -n "$BASE_CONSERVADA" && -e "$BASE_CONSERVADA" ]]; then
         echo "  - la imagen base $(basename "$BASE_CONSERVADA") ya estaba terminada y se conserva:" >&2
-        if $EXAMEN; then
+        # Con el nombre provisional, la siguiente orden que construya la base la
+        # elimina: no conviene hacer nodos a partir de ella
+        if $EXAMEN || [[ "$BASE_CONSERVADA" == *.nueva.qcow2 ]]; then
             echo "    al repetir la orden se elimina y se vuelve a construir" >&2
         else
             echo "    puedes reutilizarla con --base $(basename "$BASE_CONSERVADA")" >&2
         fi
     fi
 
-    local e
+    # Si la señal ha llegado con la máquina ya eliminada, cuenta como eliminada
+    local e lista
+    if [[ -n "$SIN_ELIMINAR" ]] && lista="$(virsh list --all --name 2>/dev/null)" &&
+       ! grep -qxF -- "$SIN_ELIMINAR" <<< "$lista"; then
+        local -n anotados_ref="$SIN_ELIMINAR_EN"
+        anotados_ref+=( "dominio $SIN_ELIMINAR" )
+        quitar_de_lista LUEGO_DOMINIOS "$SIN_ELIMINAR"
+        SIN_ELIMINAR=""
+    fi
     if (( ${#ELIMINADOS_ANTES[@]} > 0 )); then
         echo "  Como se te avisó, ya se ha eliminado lo que existía antes (no se recupera):" >&2
     elif (( ${#RESTOS_ELIMINADOS[@]} > 0 )); then
@@ -363,7 +374,14 @@ al_salir() {
     if $CREACION_COMPLETA; then
         echo "Lo creado se conserva: no se deshace nada. Comprueba su estado con:" >&2
         echo "  virsh list --all" >&2
-        if $EXAMEN; then
+        # Error 71: ha fallado la imagen base y no se ha llegado a los nodos
+        if (( code == 71 && ${#LUEGO_DOMINIOS[@]} + ${#LUEGO_FICHEROS[@]} > 0 )); then
+            echo "Lo que ya tenías (las demás máquinas y sus discos) sigue como estaba." >&2
+        fi
+        if $EXAMEN && (( code == 71 )); then
+            echo "OJO: la imagen base no ha quedado bien y no se ha creado ningún nodo nuevo. Repite la orden:" >&2
+            echo "       $ORDEN_EJECUTADA" >&2
+        elif $EXAMEN; then
             # Puede haberse cortado en la espera, en el reinicio en frío o con
             # la mitad de las instantáneas tomadas: lo seguro es rehacerla
             echo "OJO: la infraestructura ha quedado a medias: puede haber nodos encendidos y nodos" >&2
@@ -443,7 +461,7 @@ Opciones:
                        imagen base y sus discos si ya existen y los crea de
                        nuevo, con Podman en ${NODO_PODMAN}. Pide confirmación al
                        empezar y los elimina cuando la imagen base nueva está
-                       lista. Cuando termina de crear los nuevos, los
+                       lista. Cuando los nuevos están configurados, los
                        deja apagados y con la instantánea ${INSTANTANEA_INICIAL}.
                        Solo se combina con --si, --prefijo, --ip-inicial, --red,
                        --ram, --vcpus, --no-root, --no-virt-viewer y --dry-run

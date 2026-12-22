@@ -190,20 +190,25 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
 - Si la orden construye una imagen base GlusterFS (`base_que_se_construye`),
   `comprobar_conflictos` solo elimina al empezar el dominio de la base y el
   disco provisional (`disco_provisional`: `gluster-base.nueva.qcow2`), restos
-  de una construcción anterior. Lo demás queda en `LUEGO_DOMINIOS` y
-  `LUEGO_FICHEROS`. `crear_base_gluster` construye la base en el provisional si
-  la anterior está en esa lista y, con la nueva terminada, vuelve a pasar lo
-  apartado por `filtrar_borrables` (`comprobar_luego`: si algo ya no se puede
-  eliminar, no se elimina nada de ello, error 21), lo elimina
-  (`eliminar_elementos`) y cambia el nombre con `mv -n`. Los nodos se crean
-  después, así que son copias de `gluster-base.qcow2`. El deshacer dice qué se
-  ha eliminado (`RESTOS_ELIMINADOS` al empezar, `ELIMINADOS_ANTES` con la base
-  lista), qué sigue como estaba y dónde queda la base si ya estaba terminada.
+  de una construcción anterior; también el disco de esa máquina con el nombre
+  definitivo, si nada depende de él (una base que no se terminó). Lo demás
+  queda en `LUEGO_DOMINIOS` y `LUEGO_FICHEROS`. `crear_base_gluster` construye
+  la base en el provisional si la anterior está en esa lista y, con la nueva
+  terminada, vuelve a pasar lo apartado por `filtrar_borrables`
+  (`comprobar_luego`: si algo ya no se puede eliminar, no se elimina nada de
+  ello, error 21), lo elimina (`eliminar_elementos`) y cambia el nombre con
+  `mv -n`. Los nodos se crean después, así que son copias de `gluster-base.qcow2`.
+  El deshacer dice qué se ha eliminado (`RESTOS_ELIMINADOS` al empezar,
+  `ELIMINADOS_ANTES` con la base lista), qué sigue como estaba y dónde queda la
+  base si ya estaba terminada.
 - Lo que se elimina al empezar pasa por `filtrar_borrables` sin lo que se deja
   para después: si los nodos son copias del disco provisional (hechos con
   `--base gluster-base.nueva.qcow2`), se detiene con el error 21. Y
   `comprobar_luego` vuelve a leer los respaldos (`RESPALDOS_CARGADOS=false`),
-  porque durante la construcción se pueden haber hecho copias de la base.
+  porque durante la construcción se pueden haber hecho copias de la base, y a
+  comprobar que cada máquina apartada existe y es de este silo. Si no se puede
+  leer algo de lo que se deja para después, y hay un disco provisional que
+  eliminar, también es el error 21: podría ser copia suya.
 - `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
   convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
   se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de
