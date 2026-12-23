@@ -75,15 +75,20 @@ las sumas de las descargas. La función `definir_dominio` de `test/helpers.bash`
 crea máquinas que no ha creado el script (hechas a mano, o de otro usuario): para
 probar que no las toca o, con `--limpiar`, que rehace las del alumno.
 
+Hay además un mock de `nproc` (40 núcleos), y `poner_carga` fija la carga del servidor.
+
 `test/pruebas-servidor.bats` prueba la batería del servidor (siguiente apartado):
 la lanza contra los mismos simuladores, la interrumpe con las máquinas ya
 creadas y comprueba qué elimina y qué no toca.
 
 Variables de entorno que lee el script (solo para pruebas y desarrollo; todas
 con el prefijo `CI_PROVISION_` para no recoger por accidente las de un alumno):
-`CI_PROVISION_WAIT_TIMEOUT`, `_POLL_SECS`, `_GRACE_SECS`, `_SHUTDOWN_TIMEOUT`,
-`_DIR_COMPARTIDO`, `_PUBKEY`, `_LIBVIRT_URI` y, internamente entre el asistente
-y el proceso que lanza, `_SSH_PASS`.
+`CI_PROVISION_WAIT_TIMEOUT`, `_WAIT_TIMEOUT_BASE` (la base GlusterFS y los nodos
+de `--examen-glusterfs`; si no se da, vale lo que `_WAIT_TIMEOUT`), `_POLL_SECS`,
+`_GRACE_SECS`, `_SHUTDOWN_TIMEOUT`, `_LOADAVG` y `_PRESION_IO` (los ficheros de
+los que se lee la carga del servidor), `_DIR_COMPARTIDO`, `_PUBKEY`,
+`_LIBVIRT_URI` y, internamente entre el asistente y el proceso que lanza,
+`_SSH_PASS`.
 
 Los simuladores admiten variables de entorno para provocar situaciones
 concretas (el agente que tarda en responder, cloud-init que falla, la descarga
@@ -254,6 +259,11 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   comprobar que cada máquina apartada existe y es de este silo. Si no se puede
   leer algo de lo que se deja para después, y hay un disco provisional que
   eliminar, también es el error 21: podría ser copia suya.
+- Con el servidor muy cargado, una imagen base GlusterFS no termina en cinco
+  minutos (anotado el 16-dic-2026, con una carga de 59 y 40 núcleos):
+  por eso tiene su propio límite (`WAIT_TIMEOUT_BASE`), que vale también para
+  los nodos de `--examen-glusterfs`. El aviso de carga (`carga_alta`, espera.sh)
+  nunca impide seguir, y sus umbrales no están calibrados con medidas.
 - `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
   convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
   se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de

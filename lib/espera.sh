@@ -139,14 +139,101 @@ maquina_lista() {
     return 1
 }
 
+########################################
+# Carga del servidor
+#
+# Con el servidor muy cargado, cloud-init puede no terminar a tiempo, y repetir
+# la orden enseguida falla igual. Solo se avisa: nunca impide seguir. Los
+# umbrales no están calibrados con medidas de los servidores.
+########################################
+RUTA_LOADAVG="${CI_PROVISION_LOADAVG:-/proc/loadavg}"
+RUTA_PRESION_IO="${CI_PROVISION_PRESION_IO:-/proc/pressure/io}"
+CARGA_ALTA_POR_NUCLEO=100   # centésimas: carga media de 5 minutos entre los núcleos
+PRESION_IO_ALTA=3000        # centésimas de %: parte del último minuto con tareas esperando al disco
+
+# Un número con decimales ("59.20") en centésimas; falla si no lo es
+centesimas() {
+    [[ "$1" =~ ^([0-9]+)\.([0-9][0-9])$ ]] || return 1
+    echo "$(( 10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]} ))"
+}
+
+# Si el servidor está muy cargado, sus cifras; si no lo está o no se puede
+# saber, nada
+carga_alta() {
+    local carga="" nucleos presion="" linea texto disco=false
+    if [[ -r "$RUTA_LOADAVG" ]]; then
+        read -r _ carga _ < "$RUTA_LOADAVG" || true
+    fi
+    carga="$(centesimas "$carga")" || return 0
+    # Con --all no dependen de las variables de entorno del alumno
+    nucleos="$(nproc --all 2>/dev/null)" || return 0
+    [[ "$nucleos" =~ ^[1-9][0-9]*$ ]] || return 0
+
+    if [[ -r "$RUTA_PRESION_IO" ]]; then
+        while read -r linea; do
+            if [[ "$linea" =~ ^some\ .*avg60=([0-9.]+) ]]; then
+                presion="$(centesimas "${BASH_REMATCH[1]}")" || presion=""
+            fi
+        done < "$RUTA_PRESION_IO" 2>/dev/null || true
+    fi
+    if [[ -n "$presion" ]] && (( presion > PRESION_IO_ALTA )); then
+        disco=true
+    fi
+
+    if ! $disco && (( carga <= CARGA_ALTA_POR_NUCLEO * nucleos )); then
+        return 0
+    fi
+    texto="carga media de $(( (carga + 50) / 100 )) con $nucleos núcleos"
+    if $disco; then
+        texto+="; las tareas esperan al disco el $(( (presion + 50) / 100 )) % del tiempo"
+    fi
+    echo "$texto"
+}
+
+# Antes de construir la infraestructura GlusterFS
+avisar_carga() {
+    local cifras
+    cifras="$(carga_alta)"
+    if [[ -n "$cifras" ]]; then
+        echo "AVISO: el servidor está muy cargado ($cifras)." >&2
+        echo "       Es probable que esto tarde mucho o no termine a tiempo: si puedes," >&2
+        echo "       hazlo en otro momento." >&2
+    fi
+}
+
+# El final del error 70
+consejo_carga() {
+    local cifras
+    cifras="$(carga_alta)"
+    if [[ -n "$cifras" ]]; then
+        echo "El servidor está muy cargado ($cifras): repite la orden más tarde."
+    else
+        echo "Comprueba la carga del servidor (uptime) y vuelve a intentarlo."
+    fi
+}
+
+# Cuando se agota una espera
+nota_carga() {
+    local cifras
+    cifras="$(carga_alta)"
+    if [[ -n "$cifras" ]]; then
+        echo "       El servidor está muy cargado ($cifras): por eso tarda más de lo normal." >&2
+    fi
+}
+
 # Espera hasta que todas las máquinas indicadas estén operativas o se agote
-# WAIT_TIMEOUT. Devuelve 0 si todas terminaron, 1 si alguna no.
-esperar_maquinas() {
+# el límite. Devuelve 0 si todas terminaron, 1 si alguna no.
+esperar_maquinas() {   # LIMITE_EN_SEGUNDOS DOMINIO...
+    local limite="$1"
+    shift
     local -a pendientes=( "$@" ) restantes
     local inicio=$SECONDS transcurrido vm
 
     echo "Esperando a que cloud-init termine de configurar ${#pendientes[@]} máquina(s)."
     echo "Puede tardar entre uno y tres minutos, según lo que haya que instalar."
+    if (( limite > WAIT_TIMEOUT )); then
+        echo "Si el servidor está muy cargado, tarda más: se espera hasta $(( limite / 60 )) minutos."
+    fi
 
     while true; do
         restantes=()
@@ -178,9 +265,10 @@ esperar_maquinas() {
         fi
 
         transcurrido=$(( SECONDS - inicio ))
-        if (( transcurrido >= WAIT_TIMEOUT )); then
+        if (( transcurrido >= limite )); then
             limpiar_linea
-            echo "AVISO: no ha(n) terminado en ${WAIT_TIMEOUT}s: ${pendientes[*]}" >&2
+            echo "AVISO: no ha(n) terminado en ${limite}s: ${pendientes[*]}" >&2
+            nota_carga
             echo "       Puede que siga(n) instalando paquetes. Comprueba su estado con:" >&2
             for vm in "${pendientes[@]}"; do
                 echo "         virsh domifaddr $vm --source agent" >&2
@@ -290,6 +378,7 @@ reiniciar_en_frio() {   # DOMINIO...
         if (( ${#pendientes[@]} == 0 )); then break; fi
         if (( SECONDS - inicio >= WAIT_TIMEOUT )); then
             echo "AVISO: no han vuelto a responder en ${WAIT_TIMEOUT}s: ${pendientes[*]}" >&2
+            nota_carga
             echo "       Comprueba su estado con: virsh list --all" >&2
             break
         fi

@@ -52,9 +52,24 @@ preparar_entorno() {
     export CI_PROVISION_GRACE_SECS=1
     export CI_PROVISION_SHUTDOWN_TIMEOUT=5
 
+    # La carga del servidor, la que ponga cada test (ver poner_carga): sin estos
+    # ficheros, el script no dice nada de ella
+    export CI_PROVISION_LOADAVG="$MOCK_STATE/loadavg"
+    export CI_PROVISION_PRESION_IO="$MOCK_STATE/presion-io"
+
     # Red del usuario, conforme al manual
     definir_red "${USUARIO}-red" 192.168.7.1 255.255.255.0 192.168.7.128 192.168.7.254
     echo "192.168.7" > "$MOCK_STATE/dhcp_base"
+}
+
+# La carga media de 5 minutos y, si se da, el % del último minuto con tareas
+# esperando al disco. El nproc simulado dice que hay 40 núcleos.
+poner_carga() {   # CARGA [ESPERA_AL_DISCO]
+    echo "1.00 $1 1.00 3/900 12345" > "$CI_PROVISION_LOADAVG"
+    if [[ -n "${2:-}" ]]; then
+        printf 'some avg10=1.00 avg60=%s avg300=1.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' "$2" \
+            > "$CI_PROVISION_PRESION_IO"
+    fi
 }
 
 # definir_red NOMBRE PASARELA MASCARA DHCP_INICIO DHCP_FIN [RESERVA_IP...]

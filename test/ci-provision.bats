@@ -3776,3 +3776,92 @@ huella() {
     assert_output --partial "demo-server4  →  192.168.7.43"
     assert_output --partial "2048 MB y 2 vCPU por máquina"
 }
+
+########################################
+# Servidor cargado
+########################################
+
+@test "la imagen base tiene más tiempo que una máquina suelta para terminar" {
+    export CI_PROVISION_WAIT_TIMEOUT=2 CI_PROVISION_WAIT_TIMEOUT_BASE=30
+    MOCK_CI_RUNNING=5 run bash "$SCRIPT" server1
+    assert_output --partial "no ha(n) terminado en 2s"
+    MOCK_CI_RUNNING=5 run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    refute_output --partial "no ha(n) terminado"
+}
+
+@test "--gluster-cluster: el tiempo largo es para la base, no para los nodos; --examen-glusterfs, para los dos" {
+    export CI_PROVISION_WAIT_TIMEOUT=2 CI_PROVISION_WAIT_TIMEOUT_BASE=40
+    MOCK_CI_RUNNING=5 run bash "$SCRIPT" --gluster-cluster
+    assert_output --partial "✔ ${USUARIO}-gluster-base operativa"
+    assert_output --partial "no ha(n) terminado en 2s"
+    MOCK_CI_RUNNING=5 run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    refute_output --partial "no ha(n) terminado"
+    [ -e "$MOCK_STATE/dominios/${USUARIO}-server4/instantanea-estado_inicial" ]
+}
+
+@test "sin variables de entorno, la imagen base se espera hasta 15 minutos, y se dice" {
+    unset CI_PROVISION_WAIT_TIMEOUT
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_success
+    assert_output --partial "se espera hasta 15 minutos"
+    run bash "$SCRIPT" server1
+    assert_success
+    refute_output --partial "se espera hasta"
+}
+
+@test "CI_PROVISION_WAIT_TIMEOUT fija también el tiempo de la imagen base, y el de la base se valida" {
+    MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=2 run bash "$SCRIPT" --glusterfs gluster-base
+    assert_failure 70
+    assert_output --partial "en 2s"
+    CI_PROVISION_WAIT_TIMEOUT_BASE=abc run bash "$SCRIPT" --dry-run server1
+    assert_failure 13
+    assert_output --partial "CI_PROVISION_WAIT_TIMEOUT_BASE"
+}
+
+@test "con el servidor muy cargado, --gluster-cluster y --examen-glusterfs lo avisan antes de preguntar, y siguen" {
+    poner_carga 59.20
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    assert_output --partial "AVISO: el servidor está muy cargado (carga media de 59 con 40 núcleos)."
+    refute_output --partial "esperan al disco"
+    # Con algo que eliminar, el aviso va antes de la lista y de la pregunta
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    [[ "$output" == *"muy cargado"*"¿Eliminar"* ]]
+    [[ "$output" != *"¿Eliminar"*"AVISO: el servidor está muy cargado"* ]]
+}
+
+@test "la espera al disco también cuenta como servidor muy cargado" {
+    poner_carga 10.00 45.30
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    assert_output --partial "(carga media de 10 con 40 núcleos; las tareas esperan al disco el 45 % del tiempo)"
+}
+
+@test "sin mucha carga, o si no se puede leer, no se avisa" {
+    poner_carga 40.00 30.00
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    refute_output --partial "muy cargado ("
+    echo "no se entiende" > "$CI_PROVISION_LOADAVG"
+    echo "tampoco" > "$CI_PROVISION_PRESION_IO"
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    refute_output --partial "muy cargado ("
+}
+
+@test "si se agota la espera con el servidor muy cargado, lo dice con sus cifras" {
+    poner_carga 59.20
+    export MOCK_CI_RUNNING=999 CI_PROVISION_WAIT_TIMEOUT=2
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_failure 70
+    assert_output --partial "El servidor está muy cargado (carga media de 59 con 40 núcleos): repite la orden más tarde."
+    run bash "$SCRIPT" server1
+    assert_output --partial "El servidor está muy cargado (carga media de 59 con 40 núcleos): por eso tarda más"
+    rm "$CI_PROVISION_LOADAVG"
+    run bash "$SCRIPT" --glusterfs gluster-base
+    assert_failure 70
+    assert_output --partial "Comprueba la carga del servidor (uptime) y vuelve a intentarlo."
+}

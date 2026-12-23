@@ -1,0 +1,3 @@
+#!/bin/bash
+# nproc simulado: 40 núcleos, como los servidores de la asignatura
+echo 40

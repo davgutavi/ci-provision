@@ -105,6 +105,9 @@ RAM_MB_MINIMO=512
 # alumno); los tests lo usan para no esperar de verdad. Se validan en
 # validar_opciones.
 WAIT_TIMEOUT="${CI_PROVISION_WAIT_TIMEOUT:-300}"          # máximo antes de rendirse
+# Lo mismo, cuando hay que instalar paquetes (la base GlusterFS y los nodos de
+# --examen-glusterfs): con el servidor muy cargado, cinco minutos no bastan
+WAIT_TIMEOUT_BASE="${CI_PROVISION_WAIT_TIMEOUT_BASE:-${CI_PROVISION_WAIT_TIMEOUT:-900}}"
 POLL_SECS="${CI_PROVISION_POLL_SECS:-3}"                  # cada cuánto se consulta
 GRACE_SECS="${CI_PROVISION_GRACE_SECS:-5}"                # margen si no se puede consultar cloud-init
 SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio (la base del clúster, el reinicio en frío y la entrega de --examen-glusterfs)
@@ -875,7 +878,7 @@ Usa solo letras sin tilde, números y signos básicos."
 # Los tiempos de espera que se pueden ajustar desde el entorno
 validar_entorno_numerico() {
     local v n
-    for v in WAIT_TIMEOUT POLL_SECS GRACE_SECS SHUTDOWN_TIMEOUT; do
+    for v in WAIT_TIMEOUT WAIT_TIMEOUT_BASE POLL_SECS GRACE_SECS SHUTDOWN_TIMEOUT; do
         if ! n="$(decimal "${!v}")" || { [[ "$v" == POLL_SECS ]] && (( n < 1 )); }; then
             error 13 "La variable de entorno CI_PROVISION_$v ('${!v}') no es válida: debe ser un número de segundos."
         fi
@@ -1279,7 +1282,7 @@ ejecutar_maquina() {
     else
         # Solo se expulsa el medio de cloud-init, y se reinicia, si consta que
         # la máquina ya terminó de configurarse: antes interrumpiría a cloud-init.
-        if esperar_maquinas "$VM_NAME"; then
+        if esperar_maquinas "$WAIT_TIMEOUT" "$VM_NAME"; then
             eject_cloudinit_media "$VM_NAME"
             reiniciar_en_frio "$VM_NAME"
         else

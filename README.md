@@ -211,7 +211,8 @@ Todo lo que hace el asistente se puede hacer con las opciones de la tabla anteri
 
 Tras crear la máquina, el script **espera a que termine de configurarse por
 dentro** (instalación de paquetes y ajustes iniciales). Suele tardar entre uno y
-tres minutos; mientras tanto verás un contador. Después **la apaga y la vuelve a
+tres minutos (más si el servidor está muy cargado); mientras tanto verás un
+contador. Después **la apaga y la vuelve a
 arrancar**: así se reinicia con normalidad cuando la reinicies desde dentro, y
 las instantáneas que tomes después conservan ese comportamiento. Al terminar
 muestra un resumen con los datos de la máquina y su IP.
@@ -386,7 +387,9 @@ Crea, en dos fases:
    - 1 vCPU y 1 GB de RAM
 
 Los cuatro nodos arrancan en paralelo y el script espera a que todos terminen.
-En total tarda unos tres minutos.
+En total tarda unos tres minutos. Con el servidor muy cargado puede tardar
+bastante más: el script lo avisa al empezar, y espera a la imagen base hasta 15
+minutos.
 
 > ⚠️ **No borres `gluster-base.qcow2`** mientras existan los nodos.
 
@@ -492,7 +495,9 @@ asistente.
 | Acceso | `ssh administrador@IP` con tu clave pública (`sudo` sin contraseña); por consola, `root` con contraseña `s1st3mas`. Ver [accesos](#accesos) |
 
 Tarda unos cinco minutos: algo más que la infraestructura del boletín 2, porque
-instala Podman y, al final, apaga los nodos y toma las instantáneas. Al terminar
+instala Podman y, al final, apaga los nodos y toma las instantáneas. Con el
+servidor muy cargado puede tardar bastante más: el script lo avisa al empezar, y
+espera hasta 15 minutos a la imagen base y otros 15 a los nodos. Al terminar
 enseña un resumen con todo esto y con las órdenes de abajo.
 
 Para **arrancarlos** (en lugar de `usuario`, tu usuario, o tu `--prefijo` si
@@ -556,7 +561,7 @@ encendidos y sin instantánea.
 - **Falla la imagen base** (error 71): la máquina se conserva para que puedas
   mirarla. Si ya tenías los nodos, siguen como estaban. Repite la misma orden y
   la vuelve a construir.
-- **La imagen base no termina a tiempo** (error 70): si ya tenías los nodos,
+- **La imagen base no termina en 15 minutos** (error 70): si ya tenías los nodos,
   siguen como estaban, con su instantánea `estado_inicial` si la tenían. Repite
   la orden cuando el servidor esté menos cargado.
 
@@ -668,7 +673,7 @@ esos directorios los puedes borrar cuando quieras.
 | **43** | No se puede interpretar la red | Revisar `virsh net-dumpxml TU_RED` |
 | **44** | Tienes varias redes virtuales | Indica cuál con `--red` |
 | **45** | Tu red virtual está inactiva | `virsh net-start TU_RED` |
-| **70** | No se ha podido confirmar que la imagen base GlusterFS haya terminado, o no se ha apagado | Reintentar; revisar la carga del servidor. Si ya tenías una imagen base o nodos, siguen como estaban |
+| **70** | No se ha podido confirmar que la imagen base GlusterFS haya terminado en 15 minutos, o no se ha apagado | Repite la orden cuando el servidor esté menos cargado (si lo está mucho, el mensaje lo dice). Si ya tenías una imagen base o nodos, siguen como estaban |
 | **71** | cloud-init ha fallado en la imagen base GlusterFS | La máquina se conserva: revísala con `virsh console`; después repite con `--limpiar` (con `--examen-glusterfs`, la misma orden). Si ya tenías una imagen base o nodos, siguen como estaban |
 
 ---

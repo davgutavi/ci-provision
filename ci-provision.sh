@@ -2231,14 +2231,101 @@ maquina_lista() {
     return 1
 }
 
+########################################
+# Carga del servidor
+#
+# Con el servidor muy cargado, cloud-init puede no terminar a tiempo, y repetir
+# la orden enseguida falla igual. Solo se avisa: nunca impide seguir. Los
+# umbrales no están calibrados con medidas de los servidores.
+########################################
+RUTA_LOADAVG="${CI_PROVISION_LOADAVG:-/proc/loadavg}"
+RUTA_PRESION_IO="${CI_PROVISION_PRESION_IO:-/proc/pressure/io}"
+CARGA_ALTA_POR_NUCLEO=100   # centésimas: carga media de 5 minutos entre los núcleos
+PRESION_IO_ALTA=3000        # centésimas de %: parte del último minuto con tareas esperando al disco
+
+# Un número con decimales ("59.20") en centésimas; falla si no lo es
+centesimas() {
+    [[ "$1" =~ ^([0-9]+)\.([0-9][0-9])$ ]] || return 1
+    echo "$(( 10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]} ))"
+}
+
+# Si el servidor está muy cargado, sus cifras; si no lo está o no se puede
+# saber, nada
+carga_alta() {
+    local carga="" nucleos presion="" linea texto disco=false
+    if [[ -r "$RUTA_LOADAVG" ]]; then
+        read -r _ carga _ < "$RUTA_LOADAVG" || true
+    fi
+    carga="$(centesimas "$carga")" || return 0
+    # Con --all no dependen de las variables de entorno del alumno
+    nucleos="$(nproc --all 2>/dev/null)" || return 0
+    [[ "$nucleos" =~ ^[1-9][0-9]*$ ]] || return 0
+
+    if [[ -r "$RUTA_PRESION_IO" ]]; then
+        while read -r linea; do
+            if [[ "$linea" =~ ^some\ .*avg60=([0-9.]+) ]]; then
+                presion="$(centesimas "${BASH_REMATCH[1]}")" || presion=""
+            fi
+        done < "$RUTA_PRESION_IO" 2>/dev/null || true
+    fi
+    if [[ -n "$presion" ]] && (( presion > PRESION_IO_ALTA )); then
+        disco=true
+    fi
+
+    if ! $disco && (( carga <= CARGA_ALTA_POR_NUCLEO * nucleos )); then
+        return 0
+    fi
+    texto="carga media de $(( (carga + 50) / 100 )) con $nucleos núcleos"
+    if $disco; then
+        texto+="; las tareas esperan al disco el $(( (presion + 50) / 100 )) % del tiempo"
+    fi
+    echo "$texto"
+}
+
+# Antes de construir la infraestructura GlusterFS
+avisar_carga() {
+    local cifras
+    cifras="$(carga_alta)"
+    if [[ -n "$cifras" ]]; then
+        echo "AVISO: el servidor está muy cargado ($cifras)." >&2
+        echo "       Es probable que esto tarde mucho o no termine a tiempo: si puedes," >&2
+        echo "       hazlo en otro momento." >&2
+    fi
+}
+
+# El final del error 70
+consejo_carga() {
+    local cifras
+    cifras="$(carga_alta)"
+    if [[ -n "$cifras" ]]; then
+        echo "El servidor está muy cargado ($cifras): repite la orden más tarde."
+    else
+        echo "Comprueba la carga del servidor (uptime) y vuelve a intentarlo."
+    fi
+}
+
+# Cuando se agota una espera
+nota_carga() {
+    local cifras
+    cifras="$(carga_alta)"
+    if [[ -n "$cifras" ]]; then
+        echo "       El servidor está muy cargado ($cifras): por eso tarda más de lo normal." >&2
+    fi
+}
+
 # Espera hasta que todas las máquinas indicadas estén operativas o se agote
-# WAIT_TIMEOUT. Devuelve 0 si todas terminaron, 1 si alguna no.
-esperar_maquinas() {
+# el límite. Devuelve 0 si todas terminaron, 1 si alguna no.
+esperar_maquinas() {   # LIMITE_EN_SEGUNDOS DOMINIO...
+    local limite="$1"
+    shift
     local -a pendientes=( "$@" ) restantes
     local inicio=$SECONDS transcurrido vm
 
     echo "Esperando a que cloud-init termine de configurar ${#pendientes[@]} máquina(s)."
     echo "Puede tardar entre uno y tres minutos, según lo que haya que instalar."
+    if (( limite > WAIT_TIMEOUT )); then
+        echo "Si el servidor está muy cargado, tarda más: se espera hasta $(( limite / 60 )) minutos."
+    fi
 
     while true; do
         restantes=()
@@ -2270,9 +2357,10 @@ esperar_maquinas() {
         fi
 
         transcurrido=$(( SECONDS - inicio ))
-        if (( transcurrido >= WAIT_TIMEOUT )); then
+        if (( transcurrido >= limite )); then
             limpiar_linea
-            echo "AVISO: no ha(n) terminado en ${WAIT_TIMEOUT}s: ${pendientes[*]}" >&2
+            echo "AVISO: no ha(n) terminado en ${limite}s: ${pendientes[*]}" >&2
+            nota_carga
             echo "       Puede que siga(n) instalando paquetes. Comprueba su estado con:" >&2
             for vm in "${pendientes[@]}"; do
                 echo "         virsh domifaddr $vm --source agent" >&2
@@ -2382,6 +2470,7 @@ reiniciar_en_frio() {   # DOMINIO...
         if (( ${#pendientes[@]} == 0 )); then break; fi
         if (( SECONDS - inicio >= WAIT_TIMEOUT )); then
             echo "AVISO: no han vuelto a responder en ${WAIT_TIMEOUT}s: ${pendientes[*]}" >&2
+            nota_carga
             echo "       Comprueba su estado con: virsh list --all" >&2
             break
         fi
@@ -2575,11 +2664,12 @@ crear_base_gluster() {
     # cloud-init, se sigue esperando hasta agotar el tiempo
     local lista=true acceso
     EXIGIR_ESTADO_CI=true
-    esperar_maquinas "$vm" || lista=false
+    esperar_maquinas "$WAIT_TIMEOUT_BASE" "$vm" || lista=false
     EXIGIR_ESTADO_CI=false
     if ! $lista; then
-        error 70 "No se ha podido confirmar que cloud-init haya terminado en '$vm' en ${WAIT_TIMEOUT}s.
-Sin esa confirmación no puede servir de base. Comprueba la carga del servidor y vuelve a intentarlo."
+        error 70 "No se ha podido confirmar que cloud-init haya terminado en '$vm' en ${WAIT_TIMEOUT_BASE}s.
+Sin esa confirmación no puede servir de base.
+$(consejo_carga)"
     fi
 
     if [[ "${ESTADO_CI[$vm]}" != "done" ]]; then
@@ -2606,8 +2696,9 @@ Cuando termines, ${repetir}, o elimínala tú:
     echo "→ Apagando '$vm'…"
     if ! apagar_maquina "$vm"; then
         error 70 "La máquina '$vm' no se ha apagado en ${SHUTDOWN_TIMEOUT}s.
-Se deshace lo creado en esta ejecución. Comprueba la carga del servidor (virsh list --all, uptime)
-y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_undefine "$vm")"
+Se deshace lo creado en esta ejecución.
+$(consejo_carga)
+Si el dominio siguiera ahí: virsh destroy $vm; $(orden_undefine "$vm")"
     fi
 
     # El dominio sobra: el disco se queda como respaldo de las copias
@@ -2859,6 +2950,12 @@ ejecutar_cluster() {
     local -a extras nodos_vm=()
     base_disco="$(disco_base_cluster)"
 
+    # Antes de preguntar si se elimina lo anterior, para que se pueda dejar
+    # para otro momento
+    if ! $DRY_RUN; then
+        avisar_carga
+    fi
+
     comprobar_conflictos
 
     if $DRY_RUN; then
@@ -2904,12 +3001,16 @@ ejecutar_cluster() {
         aviso_on_reboot "${nodos_vm[@]}"
     else
         local -a listos=() sin_terminar=()
+        local limite="$WAIT_TIMEOUT"
         if $EXAMEN; then
+            # Uno de los nodos instala Podman, y sin terminar se quedaría sin
+            # su instantánea
+            limite="$WAIT_TIMEOUT_BASE"
             # El nodo de Podman lo instala con apt: darlo por terminado sin
             # saberlo podría cortar la instalación con el reinicio en frío
             EXIGIR_ESTADO_CI_DE+=( "${PREFIJO_DOMINIO}-${NODO_PODMAN}" )
         fi
-        esperar_maquinas "${nodos_vm[@]}" || true
+        esperar_maquinas "$limite" "${nodos_vm[@]}" || true
         for vm in "${nodos_vm[@]}"; do
             if [[ -n "${ESTADO_CI[$vm]:-}" ]]; then
                 eject_cloudinit_media "$vm"
@@ -3873,6 +3974,9 @@ RAM_MB_MINIMO=512
 # alumno); los tests lo usan para no esperar de verdad. Se validan en
 # validar_opciones.
 WAIT_TIMEOUT="${CI_PROVISION_WAIT_TIMEOUT:-300}"          # máximo antes de rendirse
+# Lo mismo, cuando hay que instalar paquetes (la base GlusterFS y los nodos de
+# --examen-glusterfs): con el servidor muy cargado, cinco minutos no bastan
+WAIT_TIMEOUT_BASE="${CI_PROVISION_WAIT_TIMEOUT_BASE:-${CI_PROVISION_WAIT_TIMEOUT:-900}}"
 POLL_SECS="${CI_PROVISION_POLL_SECS:-3}"                  # cada cuánto se consulta
 GRACE_SECS="${CI_PROVISION_GRACE_SECS:-5}"                # margen si no se puede consultar cloud-init
 SHUTDOWN_TIMEOUT="${CI_PROVISION_SHUTDOWN_TIMEOUT:-120}"  # apagado limpio (la base del clúster, el reinicio en frío y la entrega de --examen-glusterfs)
@@ -4635,7 +4739,7 @@ Usa solo letras sin tilde, números y signos básicos."
 # Los tiempos de espera que se pueden ajustar desde el entorno
 validar_entorno_numerico() {
     local v n
-    for v in WAIT_TIMEOUT POLL_SECS GRACE_SECS SHUTDOWN_TIMEOUT; do
+    for v in WAIT_TIMEOUT WAIT_TIMEOUT_BASE POLL_SECS GRACE_SECS SHUTDOWN_TIMEOUT; do
         if ! n="$(decimal "${!v}")" || { [[ "$v" == POLL_SECS ]] && (( n < 1 )); }; then
             error 13 "La variable de entorno CI_PROVISION_$v ('${!v}') no es válida: debe ser un número de segundos."
         fi
@@ -5039,7 +5143,7 @@ ejecutar_maquina() {
     else
         # Solo se expulsa el medio de cloud-init, y se reinicia, si consta que
         # la máquina ya terminó de configurarse: antes interrumpiría a cloud-init.
-        if esperar_maquinas "$VM_NAME"; then
+        if esperar_maquinas "$WAIT_TIMEOUT" "$VM_NAME"; then
             eject_cloudinit_media "$VM_NAME"
             reiniciar_en_frio "$VM_NAME"
         else
