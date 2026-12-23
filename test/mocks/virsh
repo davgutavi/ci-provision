@@ -45,6 +45,8 @@
 #   MOCK_LIST_FANTASMA=DOMINIO  'virsh list' incluye ese dominio hasta que se piden sus
 #                            discos, que falla: otro alumno lo acaba de eliminar
 #   MOCK_DOMINFO_FALLA_DE=DOMINIO  'virsh dominfo' de ese dominio falla aunque exista
+#   MOCK_FALLA_TRAS="ORDEN:PATRON"  'virsh ORDEN' falla desde que el registro (log)
+#                            contiene PATRON: libvirt deja de responder a mitad
 #   MOCK_UNDEFINE_CREA=RUTA  tras el primer 'virsh undefine', otra ejecución crea ese
 #                            fichero (con el texto "ajeno")
 #   MOCK_UNDEFINE_DEFINE="DOMINIO:DISCO"  tras el primer 'virsh undefine', otra
@@ -99,6 +101,11 @@ fi
 cmd="${1:-}"
 shift || true
 
+if [[ -n "${MOCK_FALLA_TRAS:-}" && "$cmd" == "${MOCK_FALLA_TRAS%%:*}" ]] && grep -q -- "${MOCK_FALLA_TRAS#*:}" "$S/log"; then
+    echo "error: failed to connect to the hypervisor" >&2
+    exit 1
+fi
+
 dom_dir() { echo "$S/dominios/$1"; }
 existe_dominio() { [[ -d "$(dom_dir "$1")" ]]; }
 contador() {   # contador NOMBRE FICHERO → incrementa y devuelve el valor
@@ -148,6 +155,13 @@ case "$cmd" in
         fi
         echo "error: failed to get domain '$1'" >&2
         exit 1 ;;
+
+    domuuid)
+        # Uno por máquina: si se elimina y se crea otra con el mismo nombre, cambia
+        existe_dominio "$1" || { echo "error: failed to get domain '$1'" >&2; exit 1; }
+        [[ -f "$(dom_dir "$1")/uuid" ]] || echo "$RANDOM-$RANDOM-$RANDOM-$RANDOM" > "$(dom_dir "$1")/uuid"
+        cat "$(dom_dir "$1")/uuid"
+        exit 0 ;;
 
     net-list)
         cat "$S/redes.txt" 2>/dev/null

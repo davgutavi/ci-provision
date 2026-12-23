@@ -890,6 +890,48 @@ Probablemente la descarga falló. Bórrala y vuelve a ejecutar el script, que la
 }
 
 ########################################
+# Espacio libre en el disco del silo
+########################################
+ESPACIO_LIBRE_MINIMO_KB=$(( 2 * 1024 * 1024 ))   # 2 GiB
+
+# KB → "1,9 GiB" o, por debajo de 1 GiB, "512 MB". Redondea hacia abajo: lo que
+# queda nunca parece llegar a lo que se pide.
+espacio_legible() {
+    local decimas
+    if (( $1 < 1024 * 1024 )); then
+        echo "$(( $1 / 1024 )) MB"
+        return 0
+    fi
+    decimas=$(( $1 * 10 / (1024 * 1024) ))
+    if (( decimas % 10 == 0 )); then
+        echo "$(( decimas / 10 )) GiB"
+    else
+        echo "$(( decimas / 10 )),$(( decimas % 10 )) GiB"
+    fi
+}
+
+# Sin sitio, la descarga o qemu-img fallarían a mitad con un error que no dice
+# la causa. Si no se puede medir, se sigue.
+comprobar_espacio_libre() {
+    local salida libre yo="$0 ${PREFIJO_OPT:+--prefijo $PREFIJO_OPT }"
+    salida="$(df -Pk "$SILO_DIR" 2>/dev/null)" || return 0
+    # La columna anterior al porcentaje de uso: el nombre del sistema de
+    # ficheros puede llevar espacios
+    [[ "${salida##*$'\n'}" =~ [[:space:]]([0-9]+)[[:space:]]+[0-9]+%[[:space:]] ]] || return 0
+    libre="${BASH_REMATCH[1]}"
+    if (( libre < ESPACIO_LIBRE_MINIMO_KB )); then
+        error 32 "En el disco del servidor donde está tu silo ($SILO_DIR), que compartes con
+los demás usuarios, quedan $(espacio_legible "$libre") libres, y hacen falta al menos $(espacio_legible "$ESPACIO_LIBRE_MINIMO_KB") para
+descargar la imagen y crear los discos. No se ha creado ni eliminado nada.
+Mira tus máquinas y tus discos con:
+  ${yo}--listar
+y elimina los que no uses (también la máquina que vayas a rehacer con --limpiar):
+  ${yo}--eliminar MAQUINA
+Si con eso no basta, avisa a tu profesor."
+    fi
+}
+
+########################################
 # Validaciones generales
 ########################################
 validar_entorno() {
@@ -969,7 +1011,14 @@ Si no la tienes, genera una pareja de claves nueva con: ssh-keygen"
     fi
 
     # La imagen base, en último lugar: si falta hay que descargarla, y no
-    # tiene sentido hacerlo para fallar después por un dato mal escrito
+    # tiene sentido hacerlo para fallar después por un dato mal escrito. Antes,
+    # que quede sitio para ella y para los discos
+    comprobar_espacio_libre
+    # Y que se pueda dejar para otro momento: antes también de preguntar si se
+    # elimina lo anterior
+    if $CLUSTER && ! $DRY_RUN; then
+        avisar_carga
+    fi
     comprobar_imagen_base
     comprobar_tam_disco
 }

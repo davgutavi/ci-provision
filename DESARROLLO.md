@@ -10,11 +10,11 @@ mano. El código vive separado en módulos:
 
 ```
 src/main.sh          Opciones, flujo principal, rollback y resumen
-lib/validations.sh   Entorno, elección de la red, validación de IPs, imagen de partida (--imagen)
+lib/validations.sh   Entorno, elección de la red, validación de IPs, espacio libre, imagen de partida (--imagen)
 lib/limpieza.sh      Conflictos con lo que ya existe y --limpiar
 lib/cloudinit.sh     Ficheros cloud-init y expulsión del medio
 lib/discos.sh        Creación de discos
-lib/espera.sh        Espera a cloud-init, reinicio en frío e instantánea estado_inicial
+lib/espera.sh        Espera a cloud-init, carga del servidor, reinicio en frío e instantánea estado_inicial
 lib/cluster.sh       Imagen base GlusterFS, --gluster-cluster y --examen-glusterfs
 lib/gestion.sh       --listar, --eliminar y --eliminar-todo
 lib/asistente.sh     Asistente con menús (--menu), sobre whiptail
@@ -75,11 +75,21 @@ las sumas de las descargas. La función `definir_dominio` de `test/helpers.bash`
 crea máquinas que no ha creado el script (hechas a mano, o de otro usuario): para
 probar que no las toca o, con `--limpiar`, que rehace las del alumno.
 
+Hay además mocks de `df` (el espacio libre del disco del silo) y de `nproc` (40
+núcleos), y `poner_carga` fija la carga del servidor.
+
+`test/pruebas-servidor.bats` prueba la batería del servidor (siguiente apartado):
+la lanza contra los mismos simuladores, la interrumpe con las máquinas ya
+creadas y comprueba qué elimina y qué no toca.
+
 Variables de entorno que lee el script (solo para pruebas y desarrollo; todas
 con el prefijo `CI_PROVISION_` para no recoger por accidente las de un alumno):
-`CI_PROVISION_WAIT_TIMEOUT`, `_POLL_SECS`, `_GRACE_SECS`, `_SHUTDOWN_TIMEOUT`,
-`_DIR_COMPARTIDO`, `_PUBKEY`, `_LIBVIRT_URI` y, internamente entre el asistente
-y el proceso que lanza, `_SSH_PASS`.
+`CI_PROVISION_WAIT_TIMEOUT`, `_WAIT_TIMEOUT_BASE` (la base GlusterFS y los nodos
+de `--examen-glusterfs`; si no se da, vale lo que `_WAIT_TIMEOUT`), `_POLL_SECS`,
+`_GRACE_SECS`, `_SHUTDOWN_TIMEOUT`, `_LOADAVG` y `_PRESION_IO` (los ficheros de
+los que se lee la carga del servidor), `_DIR_COMPARTIDO`, `_PUBKEY`,
+`_LIBVIRT_URI` y, internamente entre el asistente y el proceso que lanza,
+`_SSH_PASS`.
 
 Los simuladores admiten variables de entorno para provocar situaciones
 concretas (el agente que tarda en responder, cloud-init que falla, la descarga
@@ -144,11 +154,51 @@ y el drop-in de `glusterd`; en los nodos, también que la unidad cargada de
 Para entrar en las máquinas, las fases B, C y D usan una **clave de usar y tirar**:
 la batería la genera al empezar (en `~/.ci-provision-pruebas.XXXXXX`, sin frase
 de paso), se la da a las máquinas con `CI_PROVISION_PUBKEY` y la borra al
-terminar, pase lo que pase. No se usa ninguna clave tuya ni ningún agente SSH:
+terminar, también si se interrumpe. No se usa ninguna clave tuya ni ningún agente SSH:
 si esa clave se filtrara, solo abriría las máquinas de prueba.
 
-Al terminar **no queda ninguna máquina en marcha**: B, C y D eliminan todo lo que
-crean (la D, también si se interrumpe a medias). Variables:
+Sin `CONSERVAR=1`, B, C y D **eliminan lo que crean**, terminen como terminen: también con Ctrl+C o
+si se corta la conexión, y mientras limpian ignoran otro Ctrl+C (espera a que
+acaben). Lo hacen con `--eliminar` y solo con lo que ha creado esa ejecución: con
+`LIMPIAR=1`, si se interrumpe antes de sustituir tus nodos, siguen como estaban.
+Tampoco se tocan si la base nueva falla: la fase se detiene ahí. Si libvirt no
+responde y no se puede saber de quién es una máquina, no se elimina y se dice. Y si
+queda a medias la máquina de la base nueva y sigue tu `gluster-base.qcow2`, da la
+orden para eliminar solo la máquina, porque `--eliminar` borraría las dos.
+La B empieza eliminando lo que hubiera con los nombres `pruebas1`,
+`pruebasgluster` y `pruebasub`, y se detiene si no puede. Si al salir queda algo,
+la batería lo dice y da la orden para eliminarlo.
+
+Lo que no puede evitar es que queden máquinas, discos y la clave de pruebas si la
+batería muere de golpe (`kill -9`) o el servidor se apaga. En ese caso, elimínalos
+tú. Primero, mira qué hay:
+
+```bash
+bash ci-provision.sh --listar
+```
+
+Lo de la fase B, y lo de la C o la D:
+
+```bash
+bash ci-provision.sh --eliminar pruebas1 pruebasgluster pruebasub
+bash ci-provision.sh --eliminar server1 server2 server3 server4 gluster-base
+```
+
+La segunda orden elimina también tus `server1`..`4` y tu `gluster-base` si los
+tienes con esos nombres. Si lanzaste la C o la D con `PREFIJO=xxx`, las órdenes son
+`--prefijo xxx --listar` y `--prefijo xxx --eliminar server1 …`.
+
+Quedan dos cosas que `--eliminar` no quita: la clave de pruebas y, si se cortó
+justo al terminar la base, `gluster-base.nueva.qcow2` (`xxx-gluster-base.nueva.qcow2`
+con `PREFIJO`). Borra la segunda solo si no la usa ninguna máquina, y la primera
+cuando no haya otra batería en marcha:
+
+```bash
+rm -r ~/.ci-provision-pruebas.*
+rm ~/imagenesMV/gluster-base.nueva.qcow2
+```
+
+Variables:
 
 - `LIMPIAR=1`: en la fase C, pasa `--limpiar` al script si ya existen
   `server1`..`4` o `gluster-base` (el script enumera qué borra). En la fase D,
@@ -158,7 +208,8 @@ crean (la D, también si se interrumpe a medias). Variables:
 - `IP_INICIAL=N`: en las fases C y D (y en los dos `--dry-run` del clúster de la
   fase A), pasa `--ip-inicial N`, y las comprobaciones usan de la `.N` a la `.N+3`. Hace falta con `PREFIJO` si tus `server1`..`4` ya tienen
   las IPs `.10` a `.13`.
-- `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar. Como la
+- `CONSERVAR=1`: no elimina las máquinas ni el clúster al terminar, tampoco si se
+  interrumpe, y da la orden para eliminarlos. Como la
   clave de pruebas se borra, solo se podrá entrar en ellas por consola.
 - `SIN_MYSQL=1`: en la fase C, omite la prueba de MySQL (unos 3 minutos).
 
@@ -209,6 +260,14 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   comprobar que cada máquina apartada existe y es de este silo. Si no se puede
   leer algo de lo que se deja para después, y hay un disco provisional que
   eliminar, también es el error 21: podría ser copia suya.
+- Con el servidor muy cargado, una imagen base GlusterFS no termina en cinco
+  minutos (anotado el 16-dic-2026): por eso tiene su propio límite
+  (`WAIT_TIMEOUT_BASE`), que vale también para los nodos de
+  `--examen-glusterfs`. El aviso de carga (`carga_alta`, espera.sh) nunca impide
+  seguir; sale en `validar_entorno`, antes de la descarga.
+- El espacio libre del disco del silo (`comprobar_espacio_libre`, error 32) se
+  mira antes de descargar o crear, no en `--listar`,
+  `--eliminar`, `--eliminar-todo` ni `--menu`: hacen falta para liberarlo. Si `df` no da un número, se sigue.
 - `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
   convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
   se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de

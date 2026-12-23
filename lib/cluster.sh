@@ -102,11 +102,12 @@ crear_base_gluster() {
     # cloud-init, se sigue esperando hasta agotar el tiempo
     local lista=true acceso
     EXIGIR_ESTADO_CI=true
-    esperar_maquinas "$vm" || lista=false
+    esperar_maquinas "$WAIT_TIMEOUT_BASE" "$vm" || lista=false
     EXIGIR_ESTADO_CI=false
     if ! $lista; then
-        error 70 "No se ha podido confirmar que cloud-init haya terminado en '$vm' en ${WAIT_TIMEOUT}s.
-Sin esa confirmación no puede servir de base. Comprueba la carga del servidor y vuelve a intentarlo."
+        error 70 "No se ha podido confirmar que cloud-init haya terminado en '$vm' en ${WAIT_TIMEOUT_BASE}s.
+Sin esa confirmación no puede servir de base.
+$(consejo_carga)"
     fi
 
     if [[ "${ESTADO_CI[$vm]}" != "done" ]]; then
@@ -133,8 +134,9 @@ Cuando termines, ${repetir}, o elimínala tú:
     echo "→ Apagando '$vm'…"
     if ! apagar_maquina "$vm"; then
         error 70 "La máquina '$vm' no se ha apagado en ${SHUTDOWN_TIMEOUT}s.
-Se deshace lo creado en esta ejecución. Comprueba la carga del servidor (virsh list --all, uptime)
-y vuelve a intentarlo. Si el dominio siguiera ahí: virsh destroy $vm; $(orden_undefine "$vm")"
+Se deshace lo creado en esta ejecución.
+$(consejo_carga)
+Si el dominio siguiera ahí: virsh destroy $vm; $(orden_undefine "$vm")"
     fi
 
     # El dominio sobra: el disco se queda como respaldo de las copias
@@ -329,6 +331,12 @@ resumen_entrega_examen() {
         echo "Para tenerlos todos bien, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
         echo "y los vuelve a crear):"
         echo "  $ORDEN_EJECUTADA"
+    else
+        return 0
+    fi
+    # Con el servidor muy cargado, repetirla enseguida puede acabar igual
+    if [[ -n "$(carga_alta)" ]]; then
+        echo "Hazlo cuando el servidor esté menos cargado."
     fi
 }
 
@@ -431,12 +439,16 @@ ejecutar_cluster() {
         aviso_on_reboot "${nodos_vm[@]}"
     else
         local -a listos=() sin_terminar=()
+        local limite="$WAIT_TIMEOUT"
         if $EXAMEN; then
+            # Uno de los nodos instala Podman, y sin terminar se quedaría sin
+            # su instantánea
+            limite="$WAIT_TIMEOUT_BASE"
             # El nodo de Podman lo instala con apt: darlo por terminado sin
             # saberlo podría cortar la instalación con el reinicio en frío
             EXIGIR_ESTADO_CI_DE+=( "${PREFIJO_DOMINIO}-${NODO_PODMAN}" )
         fi
-        esperar_maquinas "${nodos_vm[@]}" || true
+        esperar_maquinas "$limite" "${nodos_vm[@]}" || true
         for vm in "${nodos_vm[@]}"; do
             if [[ -n "${ESTADO_CI[$vm]:-}" ]]; then
                 eject_cloudinit_media "$vm"
