@@ -331,6 +331,12 @@ resumen_entrega_examen() {
         echo "Para tenerlos todos bien, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
         echo "y los vuelve a crear):"
         echo "  $ORDEN_EJECUTADA"
+    else
+        return 0
+    fi
+    # Con el servidor muy cargado, repetirla enseguida puede acabar igual
+    if [[ -n "$(carga_alta)" ]]; then
+        echo "Hazlo cuando el servidor esté menos cargado."
     fi
 }
 
@@ -387,12 +393,6 @@ ejecutar_cluster() {
     local base_disco i host vm ip disco d
     local -a extras nodos_vm=()
     base_disco="$(disco_base_cluster)"
-
-    # Antes de preguntar si se elimina lo anterior, para que se pueda dejar
-    # para otro momento
-    if ! $DRY_RUN; then
-        avisar_carga
-    fi
 
     comprobar_conflictos
 

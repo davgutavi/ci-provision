@@ -3828,6 +3828,8 @@ huella() {
     MOCK_DF_LIBRE=2097151 run bash "$SCRIPT" --si --limpiar server1 </dev/null
     assert_failure 32
     assert_output --partial "quedan 1,9 GiB libres"
+    # Se mide el disco del silo, y en KB
+    [ "$(llamadas "^df -Pk $SILO\$")" = 1 ]
     assert_output --partial "--listar"
     assert_output --partial "--eliminar MAQUINA"
     dominio_existe "${USUARIO}-server1"
@@ -3869,7 +3871,7 @@ huella() {
     run bash "$SCRIPT" --gluster-cluster
     assert_success
     assert_output --partial "AVISO: el servidor está muy cargado (carga media de 59 con 40 núcleos)."
-    refute_output --partial "esperan al disco"
+    refute_output --partial "esperando al disco"
     # Con algo que eliminar, el aviso va antes de la lista y de la pregunta
     run bash "$SCRIPT" --si --examen-glusterfs </dev/null
     assert_success
@@ -3881,7 +3883,7 @@ huella() {
     poner_carga 10.00 45.30
     run bash "$SCRIPT" --gluster-cluster
     assert_success
-    assert_output --partial "(carga media de 10 con 40 núcleos; las tareas esperan al disco el 45 % del tiempo)"
+    assert_output --partial "(carga media de 10 con 40 núcleos; hay tareas esperando al disco el 45 % del tiempo)"
 }
 
 @test "sin mucha carga, o si no se puede leer, no se avisa" {
@@ -3903,9 +3905,47 @@ huella() {
     assert_failure 70
     assert_output --partial "El servidor está muy cargado (carga media de 59 con 40 núcleos): repite la orden más tarde."
     run bash "$SCRIPT" server1
-    assert_output --partial "El servidor está muy cargado (carga media de 59 con 40 núcleos): por eso tarda más"
+    assert_output --partial "El servidor está muy cargado (carga media de 59 con 40 núcleos): puede que tarde más por eso."
     rm "$CI_PROVISION_LOADAVG"
     run bash "$SCRIPT" --glusterfs gluster-base
     assert_failure 70
     assert_output --partial "Comprueba la carga del servidor (uptime) y vuelve a intentarlo."
+}
+
+@test "el aviso de servidor muy cargado sale antes de descargar la imagen, y no con --dry-run" {
+    poner_carga 59.20
+    rm -f "$SILO/noble-server-cloudimg-amd64.img"
+    run bash "$SCRIPT" --dry-run --gluster-cluster
+    assert_success
+    refute_output --partial "muy cargado ("
+    run bash "$SCRIPT" --gluster-cluster
+    assert_success
+    [[ "$output" == *"AVISO: el servidor está muy cargado"*"Se descarga de"* ]]
+    [[ "$output" != *"Se descarga de"*"AVISO: el servidor está muy cargado"* ]]
+    # Una máquina suelta no lo necesita
+    run bash "$SCRIPT" server9
+    assert_success
+    refute_output --partial "muy cargado ("
+}
+
+@test "si la base no se apaga con el servidor muy cargado, el error 70 lo dice" {
+    poner_carga 59.20
+    MOCK_SHUTDOWN_NUNCA=1 CI_PROVISION_SHUTDOWN_TIMEOUT=1 run bash "$SCRIPT" --glusterfs gluster-base
+    assert_failure 70
+    assert_output --partial "no se ha apagado en 1s"
+    assert_output --partial "El servidor está muy cargado (carga media de 59 con 40 núcleos): repite la orden más tarde."
+}
+
+@test "--examen-glusterfs: si un nodo queda sin instantánea con el servidor muy cargado, aconseja repetir más tarde" {
+    poner_carga 59.20
+    export CI_PROVISION_WAIT_TIMEOUT=4 MOCK_SE_APAGA_AL_ARRANCAR=1
+    run bash "$SCRIPT" --examen-glusterfs </dev/null
+    assert_success
+    assert_output --partial "no han vuelto a responder en 4s"
+    assert_output --partial "puede que tarde más por eso."
+    assert_output --partial "Hazlo cuando el servidor esté menos cargado."
+    unset MOCK_SE_APAGA_AL_ARRANCAR CI_PROVISION_WAIT_TIMEOUT
+    run bash "$SCRIPT" --si --examen-glusterfs </dev/null
+    assert_success
+    refute_output --partial "Hazlo cuando el servidor"
 }

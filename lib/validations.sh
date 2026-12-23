@@ -1014,6 +1014,11 @@ Si no la tienes, genera una pareja de claves nueva con: ssh-keygen"
     # tiene sentido hacerlo para fallar después por un dato mal escrito. Antes,
     # que quede sitio para ella y para los discos
     comprobar_espacio_libre
+    # Y que se pueda dejar para otro momento: antes también de preguntar si se
+    # elimina lo anterior
+    if $CLUSTER && ! $DRY_RUN; then
+        avisar_carga
+    fi
     comprobar_imagen_base
     comprobar_tam_disco
 }

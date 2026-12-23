@@ -10,11 +10,11 @@ mano. El código vive separado en módulos:
 
 ```
 src/main.sh          Opciones, flujo principal, rollback y resumen
-lib/validations.sh   Entorno, elección de la red, validación de IPs, imagen de partida (--imagen)
+lib/validations.sh   Entorno, elección de la red, validación de IPs, espacio libre, imagen de partida (--imagen)
 lib/limpieza.sh      Conflictos con lo que ya existe y --limpiar
 lib/cloudinit.sh     Ficheros cloud-init y expulsión del medio
 lib/discos.sh        Creación de discos
-lib/espera.sh        Espera a cloud-init, reinicio en frío e instantánea estado_inicial
+lib/espera.sh        Espera a cloud-init, carga del servidor, reinicio en frío e instantánea estado_inicial
 lib/cluster.sh       Imagen base GlusterFS, --gluster-cluster y --examen-glusterfs
 lib/gestion.sh       --listar, --eliminar y --eliminar-todo
 lib/asistente.sh     Asistente con menús (--menu), sobre whiptail
@@ -261,13 +261,13 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   leer algo de lo que se deja para después, y hay un disco provisional que
   eliminar, también es el error 21: podría ser copia suya.
 - Con el servidor muy cargado, una imagen base GlusterFS no termina en cinco
-  minutos (anotado el 16-dic-2026, con una carga de 59 y 40 núcleos):
-  por eso tiene su propio límite (`WAIT_TIMEOUT_BASE`), que vale también para
-  los nodos de `--examen-glusterfs`. El aviso de carga (`carga_alta`, espera.sh)
-  nunca impide seguir, y sus umbrales no están calibrados con medidas.
+  minutos (anotado el 16-dic-2026): por eso tiene su propio límite
+  (`WAIT_TIMEOUT_BASE`), que vale también para los nodos de
+  `--examen-glusterfs`. El aviso de carga (`carga_alta`, espera.sh) nunca impide
+  seguir; sale en `validar_entorno`, antes de la descarga.
 - El espacio libre del disco del silo (`comprobar_espacio_libre`, error 32) se
-  mira antes de descargar o crear, no en `--listar` ni `--eliminar`: hacen falta
-  para liberarlo. Si `df` no da un número, se sigue.
+  mira antes de descargar o crear, no en `--listar`,
+  `--eliminar`, `--eliminar-todo` ni `--menu`: hacen falta para liberarlo. Si `df` no da un número, se sigue.
 - `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
   convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
   se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de

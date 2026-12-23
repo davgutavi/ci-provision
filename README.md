@@ -58,6 +58,9 @@ Debe estar configurado en el trayecto:
 $HOME/imagenesMV/
 ```
 
+En el disco del servidor donde está, que compartes con los demás usuarios, tienen
+que quedar al menos 2 GiB libres: con menos, el script no crea nada (error 32).
+
 ## **2. Tener una red virtual creada**
 Con el nombre `TU_USUARIO-red`. Compruébalo con:
 
@@ -211,11 +214,11 @@ Todo lo que hace el asistente se puede hacer con las opciones de la tabla anteri
 
 Tras crear la máquina, el script **espera a que termine de configurarse por
 dentro** (instalación de paquetes y ajustes iniciales). Suele tardar entre uno y
-tres minutos (más si el servidor está muy cargado); mientras tanto verás un
-contador. Después **la apaga y la vuelve a
-arrancar**: así se reinicia con normalidad cuando la reinicies desde dentro, y
-las instantáneas que tomes después conservan ese comportamiento. Al terminar
-muestra un resumen con los datos de la máquina y su IP.
+tres minutos (más si el servidor está muy cargado, con un máximo de cinco);
+mientras tanto verás un contador. Después **la apaga y la vuelve a arrancar**: así
+se reinicia con normalidad cuando la reinicies desde dentro, y las instantáneas
+que tomes después conservan ese comportamiento. Al terminar muestra un resumen con
+los datos de la máquina y su IP.
 
 > ⚠️ Con `--no-wait` (o si la espera se agota) ese último paso no se hace, y la
 > máquina **se apagaría en su primer reinicio**. Cuando termine de configurarse,
@@ -388,8 +391,8 @@ Crea, en dos fases:
 
 Los cuatro nodos arrancan en paralelo y el script espera a que todos terminen.
 En total tarda unos tres minutos. Con el servidor muy cargado puede tardar
-bastante más: el script lo avisa al empezar, y espera a la imagen base hasta 15
-minutos.
+bastante más: el script lo avisa al empezar, y espera hasta 15 minutos a la
+imagen base y hasta 5 a los nodos.
 
 > ⚠️ **No borres `gluster-base.qcow2`** mientras existan los nodos.
 
@@ -433,10 +436,10 @@ como copias de la imagen que indiques, que **no se toca** (ni siquiera con
 ./ci-provision.sh --glusterfs gluster-base
 ```
 
-Deja `gluster-base.qcow2` en el silo, sin máquina. Después puedes crear los
-nodos con el comando anterior, o hacerlo tú siguiendo el epígrafe 2.4 del
-boletín 2. Para crear una máquina suelta a partir de esa imagen también sirve
-`--base`:
+Deja `gluster-base.qcow2` en el silo, sin máquina; espera hasta 15 minutos a que
+esté lista. Después puedes crear los nodos con el comando anterior, o hacerlo tú
+siguiendo el epígrafe 2.4 del boletín 2. Para crear una máquina suelta a partir de
+esa imagen también sirve `--base`:
 
 ```bash
 ./ci-provision.sh --base gluster-base.qcow2 server1 192.168.XXX.10
@@ -551,7 +554,8 @@ encendidos y sin instantánea.
   orden con `--ip-inicial` y el número que vale en tu red.
 - **Un nodo se queda sin la instantánea** (no se apagó a tiempo, o no terminó de
   configurarse): el resumen lo marca con `OJO`. Lo más seguro es repetir la
-  orden, que elimina los cuatro nodos y los vuelve a crear.
+  orden, que elimina los cuatro nodos y los vuelve a crear. Si el servidor está
+  muy cargado, el resumen aconseja hacerlo más tarde.
 - **cloud-init informa de errores en un nodo**: el resumen también lo marca con
   `OJO`. El nodo tiene la instantánea, pero guarda ese estado: repite la orden.
   Si el nodo es `server4`, el resumen dice además que Podman está sin confirmar.
@@ -561,7 +565,7 @@ encendidos y sin instantánea.
 - **Falla la imagen base** (error 71): la máquina se conserva para que puedas
   mirarla. Si ya tenías los nodos, siguen como estaban. Repite la misma orden y
   la vuelve a construir.
-- **La imagen base no termina en 15 minutos** (error 70): si ya tenías los nodos,
+- **La imagen base no termina en 15 minutos, o no se apaga** (error 70): si ya tenías los nodos,
   siguen como estaban, con su instantánea `estado_inicial` si la tenían. Repite
   la orden cuando el servidor esté menos cargado.
 
@@ -664,7 +668,7 @@ esos directorios los puedes borrar cuando quieras.
 | **23** | Había que confirmar y no hay terminal para preguntar | Ejecútalo desde una terminal, o añade `--si` si de verdad quieres hacerlo sin preguntas |
 | **30** | No existe el silo | Crear `$HOME/imagenesMV` y mapearlo en el hipervisor |
 | **31** | No existe la clave pública, o el fichero no contiene una sola clave | `ssh-keygen` |
-| **32** | Quedan menos de 2 GiB libres en el disco del servidor donde está tu silo, que compartes con los demás usuarios. No se crea ni se elimina nada | Mira lo que tienes con `--listar` y elimina con `--eliminar MAQUINA` lo que no uses. Si no basta, avisa al profesor |
+| **32** | Quedan menos de 2 GiB libres en el disco del servidor donde está tu silo, que compartes con los demás usuarios. No se crea ni se elimina nada. Se comprueba también con `--dry-run` | Mira lo que tienes con `--listar` y elimina con `--eliminar MAQUINA` lo que no uses. Si no basta, avisa al profesor |
 | **37** | No se ha podido descargar la imagen base, no coincide con su suma publicada, o la que hay está corrupta | El mensaje indica el `wget` manual, o el `rm` para que el script la vuelva a descargar |
 | **38** | Faltan herramientas (incluido `wget`/`curl` para descargar la imagen, o `whiptail` para `--menu`), no hay conexión con libvirt, o al comprobar qué se puede eliminar (también con `--limpiar` o `--base`) no se han podido consultar las máquinas o un disco del silo que podría ser copia de lo que se elimina; entonces no se toca nada | Si es libvirt, reinténtalo pasado un momento. Si el mensaje nombra un disco, mira sus permisos con `ls -l` o, si está dañado y no lo necesitas, elimínalo como indica. Si sigue, avisa al profesor |
 | **39** | La imagen indicada con `--base` no existe, no es un `qcow2`, le falta la imagen de la que es copia o es el disco de una máquina; o no está `/home/ssoo-shared/ubuntu-base.qcow2` (con `--imagen ubuntu-base`) | Revisa el nombre; debe estar en el silo. Sin ubuntu-base, usa la imagen por defecto |

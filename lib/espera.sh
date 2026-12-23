@@ -162,7 +162,7 @@ centesimas() {
 carga_alta() {
     local carga="" nucleos presion="" linea texto disco=false
     if [[ -r "$RUTA_LOADAVG" ]]; then
-        read -r _ carga _ < "$RUTA_LOADAVG" || true
+        { read -r _ carga _ < "$RUTA_LOADAVG"; } 2>/dev/null || true
     fi
     carga="$(centesimas "$carga")" || return 0
     # Con --all no dependen de las variables de entorno del alumno
@@ -185,7 +185,7 @@ carga_alta() {
     fi
     texto="carga media de $(( (carga + 50) / 100 )) con $nucleos núcleos"
     if $disco; then
-        texto+="; las tareas esperan al disco el $(( (presion + 50) / 100 )) % del tiempo"
+        texto+="; hay tareas esperando al disco el $(( (presion + 50) / 100 )) % del tiempo"
     fi
     echo "$texto"
 }
@@ -217,7 +217,7 @@ nota_carga() {
     local cifras
     cifras="$(carga_alta)"
     if [[ -n "$cifras" ]]; then
-        echo "       El servidor está muy cargado ($cifras): por eso tarda más de lo normal." >&2
+        echo "       El servidor está muy cargado ($cifras): puede que tarde más por eso." >&2
     fi
 }
 

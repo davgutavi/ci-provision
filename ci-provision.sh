@@ -1017,6 +1017,11 @@ Si no la tienes, genera una pareja de claves nueva con: ssh-keygen"
     # tiene sentido hacerlo para fallar después por un dato mal escrito. Antes,
     # que quede sitio para ella y para los discos
     comprobar_espacio_libre
+    # Y que se pueda dejar para otro momento: antes también de preguntar si se
+    # elimina lo anterior
+    if $CLUSTER && ! $DRY_RUN; then
+        avisar_carga
+    fi
     comprobar_imagen_base
     comprobar_tam_disco
 }
@@ -2298,7 +2303,7 @@ centesimas() {
 carga_alta() {
     local carga="" nucleos presion="" linea texto disco=false
     if [[ -r "$RUTA_LOADAVG" ]]; then
-        read -r _ carga _ < "$RUTA_LOADAVG" || true
+        { read -r _ carga _ < "$RUTA_LOADAVG"; } 2>/dev/null || true
     fi
     carga="$(centesimas "$carga")" || return 0
     # Con --all no dependen de las variables de entorno del alumno
@@ -2321,7 +2326,7 @@ carga_alta() {
     fi
     texto="carga media de $(( (carga + 50) / 100 )) con $nucleos núcleos"
     if $disco; then
-        texto+="; las tareas esperan al disco el $(( (presion + 50) / 100 )) % del tiempo"
+        texto+="; hay tareas esperando al disco el $(( (presion + 50) / 100 )) % del tiempo"
     fi
     echo "$texto"
 }
@@ -2353,7 +2358,7 @@ nota_carga() {
     local cifras
     cifras="$(carga_alta)"
     if [[ -n "$cifras" ]]; then
-        echo "       El servidor está muy cargado ($cifras): por eso tarda más de lo normal." >&2
+        echo "       El servidor está muy cargado ($cifras): puede que tarde más por eso." >&2
     fi
 }
 
@@ -2937,6 +2942,12 @@ resumen_entrega_examen() {
         echo "Para tenerlos todos bien, lo más seguro es repetir la orden (elimina los ${#CLUSTER_NODOS[@]} nodos"
         echo "y los vuelve a crear):"
         echo "  $ORDEN_EJECUTADA"
+    else
+        return 0
+    fi
+    # Con el servidor muy cargado, repetirla enseguida puede acabar igual
+    if [[ -n "$(carga_alta)" ]]; then
+        echo "Hazlo cuando el servidor esté menos cargado."
     fi
 }
 
@@ -2993,12 +3004,6 @@ ejecutar_cluster() {
     local base_disco i host vm ip disco d
     local -a extras nodos_vm=()
     base_disco="$(disco_base_cluster)"
-
-    # Antes de preguntar si se elimina lo anterior, para que se pueda dejar
-    # para otro momento
-    if ! $DRY_RUN; then
-        avisar_carga
-    fi
 
     comprobar_conflictos
 
