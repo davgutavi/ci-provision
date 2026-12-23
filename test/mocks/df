@@ -1,0 +1,16 @@
+#!/bin/bash
+# df simulado: el espacio libre del disco del silo no depende del equipo.
+#   MOCK_DF_LIBRE=KB    KB libres (por defecto, de sobra)
+#   MOCK_DF_FALLA=1     falla, como si no se pudiera consultar
+#   MOCK_DF_RARO=1      da una salida que no se entiende
+echo "df $*" >> "${MOCK_STATE:?}/log"
+if [[ -n "${MOCK_DF_FALLA:-}" ]]; then
+    echo "df: ${*: -1}: Input/output error" >&2
+    exit 1
+fi
+if [[ -n "${MOCK_DF_RARO:-}" ]]; then
+    echo "sin datos"
+    exit 0
+fi
+echo "Filesystem                       1024-blocks       Used Available Capacity Mounted on"
+echo "/dev/mapper/vg datos-home         1921802500 1500000000 ${MOCK_DF_LIBRE:-100000000}      79% /home"

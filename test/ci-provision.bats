@@ -3778,7 +3778,7 @@ huella() {
 }
 
 ########################################
-# Servidor cargado
+# Servidor cargado o sin espacio
 ########################################
 
 @test "la imagen base tiene más tiempo que una máquina suelta para terminar" {
@@ -3818,6 +3818,50 @@ huella() {
     CI_PROVISION_WAIT_TIMEOUT_BASE=abc run bash "$SCRIPT" --dry-run server1
     assert_failure 13
     assert_output --partial "CI_PROVISION_WAIT_TIMEOUT_BASE"
+}
+
+@test "con menos de 2 GiB libres, error 32: no descarga, no crea y no elimina nada" {
+    run bash "$SCRIPT" server1
+    assert_success
+    rm -f "$SILO/noble-server-cloudimg-amd64.img"
+    : > "$MOCK_STATE/log"
+    MOCK_DF_LIBRE=2097151 run bash "$SCRIPT" --si --limpiar server1 </dev/null
+    assert_failure 32
+    assert_output --partial "quedan 1,9 GiB libres"
+    assert_output --partial "--listar"
+    assert_output --partial "--eliminar MAQUINA"
+    dominio_existe "${USUARIO}-server1"
+    [ -e "$SILO/server1.qcow2" ]
+    [ ! -e "$SILO/noble-server-cloudimg-amd64.img" ]
+    [ "$(llamadas '^wget\|^curl\|^virt-install\|^virsh undefine')" = 0 ]
+    MOCK_DF_LIBRE=524288 run bash "$SCRIPT" --dry-run --prefijo pr --gluster-cluster
+    assert_failure 32
+    assert_output --partial "quedan 512 MB libres"
+    assert_output --partial "--prefijo pr --listar"
+}
+
+@test "con 2 GiB libres justos, sigue" {
+    MOCK_DF_LIBRE=2097152 run bash "$SCRIPT" --dry-run server1
+    assert_success
+}
+
+@test "si no se puede saber el espacio libre, sigue" {
+    MOCK_DF_FALLA=1 run bash "$SCRIPT" --dry-run server1
+    assert_success
+    refute_output --partial "Input/output error"
+    MOCK_DF_RARO=1 run bash "$SCRIPT" --dry-run server1
+    assert_success
+}
+
+@test "con el disco del servidor lleno, --listar y --eliminar funcionan" {
+    run bash "$SCRIPT" server1
+    assert_success
+    export MOCK_DF_LIBRE=0
+    run bash "$SCRIPT" --listar
+    assert_success
+    run bash "$SCRIPT" --si --eliminar server1 </dev/null
+    assert_success
+    refute dominio_existe "${USUARIO}-server1"
 }
 
 @test "con el servidor muy cargado, --gluster-cluster y --examen-glusterfs lo avisan antes de preguntar, y siguen" {

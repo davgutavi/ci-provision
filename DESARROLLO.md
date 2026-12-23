@@ -75,7 +75,8 @@ las sumas de las descargas. La función `definir_dominio` de `test/helpers.bash`
 crea máquinas que no ha creado el script (hechas a mano, o de otro usuario): para
 probar que no las toca o, con `--limpiar`, que rehace las del alumno.
 
-Hay además un mock de `nproc` (40 núcleos), y `poner_carga` fija la carga del servidor.
+Hay además mocks de `df` (el espacio libre del disco del silo) y de `nproc` (40
+núcleos), y `poner_carga` fija la carga del servidor.
 
 `test/pruebas-servidor.bats` prueba la batería del servidor (siguiente apartado):
 la lanza contra los mismos simuladores, la interrumpe con las máquinas ya
@@ -264,6 +265,9 @@ Cada ejecución deja un log completo en el silo (`pruebas-servidor-FECHA.log`).
   por eso tiene su propio límite (`WAIT_TIMEOUT_BASE`), que vale también para
   los nodos de `--examen-glusterfs`. El aviso de carga (`carga_alta`, espera.sh)
   nunca impide seguir, y sus umbrales no están calibrados con medidas.
+- El espacio libre del disco del silo (`comprobar_espacio_libre`, error 32) se
+  mira antes de descargar o crear, no en `--listar` ni `--eliminar`: hacen falta
+  para liberarlo. Si `df` no da un número, se sigue.
 - `--examen-glusterfs` no es un modo aparte: `aplicar_examen` (main.sh) lo
   convierte en `--limpiar --gluster-cluster --discos-nodo 7` y rechaza lo que no
   se combina. Lo que añade cuelga de `$EXAMEN`: Podman en el cloud-init de
